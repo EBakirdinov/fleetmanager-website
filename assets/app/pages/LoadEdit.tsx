@@ -34,6 +34,7 @@ import NotesSection, {
 import SendToDriverModal from "../components/loads/SendToDriverModal";
 import StatusTimeline from "../components/loads/StatusTimeline";
 import AdditionalInfoSection from "../components/loads/AdditionalInfoSection";
+import DocumentsSection from "../components/loads/DocumentsSection";
 import type { LoadMapPin } from "../components/loads/LoadMap";
 import { toWeatherPreview } from "../components/loads/weatherPreview";
 import { toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
@@ -41,7 +42,7 @@ import { toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/r
 /**
  * Load control page — the detail view and the edit form in one.
  *
- * Sections run 1–7 here. The numbering is the page's, not the components':
+ * Sections run 1–9 here. The numbering is the page's, not the components':
  * Assignment (5 on the Add page) has no place on this page yet, and the
  * status rail is part of Route Overview rather than a section of its own, so
  * what remains closes up instead of leaving holes in the sequence.
@@ -339,9 +340,21 @@ export default function LoadEdit() {
         </EditableSection>
       </div>
 
-      {/* §8 */}
-      <AdditionalInfoSection
+      {/* §8 — not wrapped in an EditableSection: an upload has nothing to
+          draft. Choosing a file and then being asked to press Save only
+          invites walking away believing it was kept, which is the same
+          reasoning ImageUploadField gives for avatars. */}
+      <DocumentsSection
+        mode="live"
         sectionNumber={8}
+        loadId={load.id}
+        documents={load.documents ?? []}
+        onChanged={refresh}
+      />
+
+      {/* §9 — provenance, so it stays last. */}
+      <AdditionalInfoSection
+        sectionNumber={9}
         value={{
           origin:      load.origin,
           destination: load.destination,

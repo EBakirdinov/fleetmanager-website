@@ -400,6 +400,18 @@ function RosterTable({ rows, tab, onSeparate }: {
                   </td>
                   <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">
                     {r.separation_reason ? reasonLabel(r.separation_reason) : "Not recorded"}
+                    {/* The label stays primary so the cell still agrees with the
+                        reason filter above the table; the note rides underneath
+                        like the driver number does, capped and tooltipped so one
+                        long sentence can't widen the column. */}
+                    {r.separation_note && (
+                      <div
+                        className="text-[11px] text-muted-foreground mt-0.5 max-w-[180px] truncate"
+                        title={r.separation_note}
+                      >
+                        {r.separation_note}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">{tenureLabel(r.tenure_days)}</td>
                   <td className="px-3 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">{locationOf(r)}</td>
@@ -654,17 +666,22 @@ function SeparateModal({ driver, reasons, onClose, onSaved, onError }: {
 }) {
   const [date,   setDate]   = useState(today());
   const [reason, setReason] = useState(reasons[0] ?? "other");
+  const [note,   setNote]   = useState("");
   const [saving, setSaving] = useState(false);
 
   async function save() {
     setSaving(true);
     try {
       // Goes through the ordinary driver PATCH: a separation is a status
-      // change plus two fields, not a resource of its own.
+      // change plus three fields, not a resource of its own.
       await apiUpdateDriver(driver.id, {
         status: "terminated",
         terminatedAt: date || null,
         separationReason: reason,
+        // Only `other` carries a note. Derived from `reason` at save time
+        // rather than from whether the input is on screen, so switching away
+        // after typing sends null while the typed text survives a switch back.
+        separationNote: reason === "other" ? note.trim() || null : null,
       });
       await onSaved();
     } catch (e) {
@@ -691,6 +708,18 @@ function SeparateModal({ driver, reasons, onClose, onSaved, onError }: {
         <DrawerSelect label="Reason" value={reason} onChange={setReason}>
           {reasons.map((r) => <option key={r} value={r}>{reasonLabel(r)}</option>)}
         </DrawerSelect>
+        {/* "Other" is the list admitting it is incomplete — this is where the
+            actual answer goes. Not cleared on switching away, so a mistaken
+            change of reason doesn't lose what was typed. */}
+        {reason === "other" && (
+          <DrawerField
+            label="What happened"
+            value={note}
+            maxLength={255}
+            hint="Shown on the Past Drivers list. Optional."
+            onChange={setNote}
+          />
+        )}
         <p className="text-[11px] font-mono text-muted-foreground">
           They keep their loads, documents and history, and can be moved back to active at any time.
         </p>

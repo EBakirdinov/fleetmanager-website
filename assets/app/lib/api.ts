@@ -312,6 +312,7 @@ export interface TruckItem {
   exterior_image_hash?: string | null;
   federal_inspection_hash?: string | null;
   state_inspection_hash?: string | null;
+  registration_hash?: string | null;
 }
 
 export interface TrailerItem {
@@ -362,6 +363,7 @@ export interface TrailerItem {
   notes?: string | null;
   federal_inspection_hash?: string | null;
   state_inspection_hash?: string | null;
+  registration_hash?: string | null;
   assigned_truck?: { id: number; truck_number: string } | null;
 }
 
@@ -381,6 +383,12 @@ export interface DriverItem {
   zip?: string | null;
   driver_number?: string | null;
   hire_date?: string | null;
+  // Separation. Set from /retention, never from the Drivers drawer — its
+  // status select deliberately omits `terminated`.
+  terminated_at?: string | null;
+  separation_reason?: string | null;
+  /** The reason in their own words. Only ever set when the reason is `other`. */
+  separation_note?: string | null;
   driver_type?: string | null;
   home_terminal?: string | null;
   pay_type?: string | null;
@@ -874,6 +882,13 @@ export interface LoadItem {
   /** Sections 2 + 3 live here — one row per stop, ordered by sequence. */
   stops?: LoadStopItem[] | null;
 
+  /**
+   * The load's paperwork — rate confirmation, bills of lading, proofs of
+   * delivery. Soft-deleted rows are already filtered out server-side (the
+   * payload is Load::getActiveDocuments()), so what arrives is what to show.
+   */
+  documents?: LoadDocumentItem[] | null;
+
   company?:    { id: number; name?: string | null } | null;
   created_at?: string | null;
   updated_at?: string | null;
@@ -976,6 +991,121 @@ export async function apiUpdateLoadStop(
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+// ─── Attachments (loads, expenses, maintenance) ──────────────────────────────
+
+/**
+ * Which record a document hangs off.
+ *
+ * The three nested routes are the same shape — `<scope>/{id}/document` — and
+ * the API models them with one entity design per module, so one set of
+ * helpers serves all three rather than three copies that drift.
+ */
+export type AttachmentScope = "load" | "expense" | "maintenance";
+
+/**
+ * Where each scope's files are stored under `imagesHost`.
+ *
+ * `expense` is `receipts`, not `expenses`: that is where the files migrated
+ * out of the old `expense.receipt_hash` column already sit, and the API kept
+ * writing there rather than renaming a directory full of evidence. This map
+ * is the one place that quirk is written down.
+ */
+const ATTACHMENT_FOLDERS: Record<AttachmentScope, string> = {
+  load:        "loads",
+  expense:     "receipts",
+  maintenance: "maintenance",
+};
+
+/** What kind of paperwork a load document is. The set comes from RefData. */
+export type LoadDocumentType = "rate_confirmation" | "bol" | "pod" | "other";
+
+/**
+ * One document filed against a record.
+ *
+ * `file_hash` + `extension` locate the file; build the URL with
+ * attachmentUrl(). They arrive as two fields rather than a finished URL
+ * because the API does not know the CDN host — `imagesHost` comes down once
+ * in /api/data, the same arrangement every other upload here uses.
+ *
+ * `type` is a plain string because each scope has its own closed set and the
+ * sets are RefData's, not this file's. The one exception is below.
+ */
+export interface AttachmentItem {
+  id:            number;
+  type:          string;
+  file_hash:     string;
+  extension:     string;
+  original_name: string;
+  mime_type?:    string | null;
+  size_bytes?:   number | null;
+  notes?:        string | null;
+  created_at?:   string | null;
+}
+
+/** A load's paperwork, which additionally records which stop it came off. */
+export interface LoadDocumentItem extends AttachmentItem {
+  type:  LoadDocumentType;
+  /** Which stop it came off — absent for a rate confirmation. */
+  stop?: LoadStopItem | null;
+}
+
+/**
+ * Where an attachment's file lives.
+ *
+ * Not documentUrl(): that one hardcodes `_{size}.jpg` for the thumbnailed
+ * driver and truck images. An attachment is stored exactly as it was
+ * uploaded — often a PDF — so there is one file and it keeps its extension.
+ */
+export function attachmentUrl(
+  imagesHost: string | null | undefined,
+  scope: AttachmentScope,
+  doc: Pick<AttachmentItem, "file_hash" | "extension">,
+): string | null {
+  const hash = doc.file_hash;
+  if (!imagesHost || !hash || hash.length < 3) return null;
+  const folder = `/${hash[0]}/${hash[1]}/${hash[2]}/`;
+  const host = imagesHost.replace(/\/+$/, "");
+
+  return `${host}/${ATTACHMENT_FOLDERS[scope]}${folder}${hash}_full.${doc.extension}`;
+}
+
+/**
+ * File a document against a record.
+ *
+ * Multipart, and one at a time: a file is not a field of the record and
+ * cannot ride along in its JSON. This is also why the add forms hold their
+ * files in the browser until the record they are creating has an id.
+ */
+export async function apiUploadAttachment(
+  scope: AttachmentScope,
+  parentId: number | string,
+  file: File,
+  type: string,
+  opts: { stopId?: number | null; notes?: string | null } = {},
+): Promise<AttachmentItem> {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("type", type);
+  if (opts.stopId) body.append("stopId", String(opts.stopId));
+  if (opts.notes)  body.append("notes", opts.notes);
+
+  const res = await apiUploadForm<{ outcome: string; data: AttachmentItem }>(
+    `${scope}/${parentId}/document`,
+    body,
+  );
+
+  return res.data;
+}
+
+/** Remove a document. Soft server-side — the file is left on the CDN. */
+export async function apiDeleteAttachment(
+  scope: AttachmentScope,
+  parentId: number | string,
+  docId: number | string,
+): Promise<void> {
+  await apiProxy<unknown>(`${scope}/${parentId}/document/${docId}`, { method: "DELETE" });
 }
 
 export async function apiListLoads(): Promise<LoadItem[]> {
@@ -1375,6 +1505,27 @@ export function documentUrl(
   return `${host}/${entity}${folder}${hash}_${size}.jpg`;
 }
 
+/**
+ * Build a URL for a `{hash}.{ext}` document column — truck/trailer
+ * registration today. Separate from documentUrl() because that one hardcodes
+ * `.jpg` and asks for a thumbnail size: these files are stored exactly as
+ * uploaded, with no thumbnails, so a PDF registration survives.
+ */
+export function vehicleDocumentUrl(
+  imagesHost: string,
+  entity: "trucks" | "trailers",
+  hashWithExt: string | null | undefined,
+): string | null {
+  if (!imagesHost || !hashWithExt) return null;
+  const dot = hashWithExt.lastIndexOf(".");
+  if (dot < 1) return null;
+  const hash = hashWithExt.slice(0, dot);
+  const ext  = hashWithExt.slice(dot + 1);
+  if (hash.length < 3 || !ext) return null;
+  const host = imagesHost.replace(/\/+$/, "");
+  return `${host}/${entity}/${hash[0]}/${hash[1]}/${hash[2]}/${hash}_full.${ext}`;
+}
+
 // ─── Truck exterior image ────────────────────────────────────────────────────
 
 export interface TruckImageResult {
@@ -1426,6 +1577,37 @@ export function apiUploadTrailerInspection(id: number, type: InspectionType, fil
 
 export function apiDeleteTrailerInspection(id: number, type: InspectionType): Promise<void> {
   return apiProxy<unknown>(`trailer/${id}/inspection?inspectionType=${encodeURIComponent(type)}`, { method: "DELETE" }).then(() => undefined);
+}
+
+// ─── Registration documents (truck + trailer) ────────────────────────────────
+
+export interface RegistrationDocumentResult {
+  registrationHash: string | null;
+}
+
+async function postRegistrationUpload(
+  entity: "truck" | "trailer",
+  id: number,
+  file: File,
+): Promise<RegistrationDocumentResult> {
+  const body = await apiUpload(`${entity}/${id}/registration`, file) as { data?: RegistrationDocumentResult } | null;
+  return body?.data as RegistrationDocumentResult;
+}
+
+export function apiUploadTruckRegistration(id: number, file: File): Promise<RegistrationDocumentResult> {
+  return postRegistrationUpload("truck", id, file);
+}
+
+export function apiDeleteTruckRegistration(id: number): Promise<void> {
+  return apiProxy<unknown>(`truck/${id}/registration`, { method: "DELETE" }).then(() => undefined);
+}
+
+export function apiUploadTrailerRegistration(id: number, file: File): Promise<RegistrationDocumentResult> {
+  return postRegistrationUpload("trailer", id, file);
+}
+
+export function apiDeleteTrailerRegistration(id: number): Promise<void> {
+  return apiProxy<unknown>(`trailer/${id}/registration`, { method: "DELETE" }).then(() => undefined);
 }
 
 export interface MakeItem { id: number; name: string; }
@@ -1764,13 +1946,18 @@ export interface ExpenseItem {
   odometer_miles?: number;
   billable?: boolean;
   review_status: string;
-  receipt_hash?: string;
   notes?: string;
   /** Integration slug that produced the row; absent means somebody typed it. */
   source?: string;
   external_id?: string;
   imported_at?: string;
   fuel_detail?: FuelDetailItem | null;
+  /**
+   * Receipts, invoices and whatever else explains the charge. Replaced the
+   * single `receipt_hash` pointer, which held one file and no metadata — so
+   * "has paperwork" is now `documents.length`, not a non-null string.
+   */
+  documents?: AttachmentItem[] | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -1778,6 +1965,18 @@ export interface ExpenseItem {
 export interface ExpenseSummary {
   total: string;
   count: number;
+  /**
+   * Saved against retail over the filtered set — the fuel detail's own figure
+   * where there is one, the row's discount otherwise. Optional for the same
+   * reason `total` is: it is money, and a caller without
+   * `expenses.view_amounts` gets the summary with it absent.
+   */
+  savings?: string;
+  /**
+   * Fuel bought over the same set, so the savings can be shown per gallon.
+   * Gallons are operational rather than financial and are never hidden.
+   */
+  fuel_quantity?: string;
   by_category: Record<string, { amount: string; count: number }>;
 }
 
@@ -1811,6 +2010,7 @@ export interface ExpenseFilters {
   source?: string[];
   vendor?: string;
   truck?: number;
+  trailer?: number;
   driver?: number;
   billable?: boolean;
   manual_only?: boolean;
@@ -1895,17 +2095,22 @@ export async function apiDeleteExpense(id: number): Promise<void> {
   await apiProxy<unknown>(`expense/${id}`, { method: "DELETE" });
 }
 
-export async function apiUploadExpenseReceipt(id: number, file: File): Promise<string> {
-  const body = new FormData();
-  body.append("file", file);
-  const res = await apiUploadForm<{ outcome: string; data: { receiptHash: string } }>(
-    `expense/${id}/receipt`,
-    body,
-  );
-  return res.data.receiptHash;
-}
-
 // ─── Maintenance ─────────────────────────────────────────────────────────────
+
+/**
+ * One repair on a visit. A shop invoice usually covers several — an oil
+ * change, a brake job, two steer tires — and they share the visit's truck,
+ * date, vendor and invoice number. `cost` on the record is their total, so
+ * never sum these to display it; and `cost` here is absent, not null, for a
+ * role without `expenses.view_amounts`.
+ */
+export interface MaintenanceLine {
+  id: number;
+  service_type: string;
+  description?: string;
+  cost?: string;
+  sequence: number;
+}
 
 export interface MaintenanceItem {
   id: number;
@@ -1925,6 +2130,9 @@ export interface MaintenanceItem {
   estimated_cost?: string;
   cost?: string;
   notes?: string;
+  service_lines?: MaintenanceLine[];
+  /** The shop's invoice, the work order, photos of what was wrong. */
+  documents?: AttachmentItem[] | null;
   source?: string;
   created_at?: string;
   updated_at?: string;
@@ -1952,7 +2160,7 @@ export interface MaintenanceDueItem {
   truck_id: number;
   truck_number: string | null;
   service_type: string;
-  due_state: "on_track" | "due_soon" | "overdue";
+  due_state: "on_track" | "due_soon" | "overdue" | "never_serviced";
   current_mileage: number | null;
   next_due_mileage: number | null;
   miles_until_due: number | null;
@@ -1979,6 +2187,7 @@ export interface MaintenanceFilters {
   state?: string[];
   service_type?: string[];
   truck?: number;
+  trailer?: number;
   date_from?: string;
   date_to?: string;
   vendor?: string;
@@ -2105,6 +2314,7 @@ export interface RetentionDriverRow {
   hire_date: string | null;
   terminated_at: string | null;
   separation_reason: string | null;
+  separation_note: string | null;
   tenure_days: number | null;
   home_terminal: string | null;
   city: string | null;

@@ -154,12 +154,16 @@ const DUE_LABEL: Record<string, string> = {
   on_track: "On Track",
   due_soon: "Due Soon",
   overdue: "Overdue",
+  never_serviced: "Never Serviced",
 };
 
 const DUE_COLOR: Record<string, string> = {
   on_track: "#10b981",
   due_soon: "#f59e0b",
   overdue: "#ef4444",
+  // Slate rather than amber: nothing is known to be late. What is missing is
+  // the history, and the fix is a date somebody types, not a shop visit.
+  never_serviced: "#6b7e96",
 };
 
 export function dueLabel(key?: string): string {
@@ -200,6 +204,60 @@ export function kindLabel(key?: string): string {
 }
 
 /**
+ * The truck and trailer shapes the ledger and the register both serialize.
+ *
+ * Structural rather than `TruckItem`/`TrailerItem`: these two helpers want the
+ * identifier and nothing else, and narrowing the parameter to the full item
+ * types would stop the API's own row types — whose nested units carry fewer
+ * fields — from being passed straight in. The numbers are `string | null`
+ * because JMS omits an unset column and the proxy renders it as null.
+ */
+export interface UnitRef {
+  truck?:   { id: number; truck_number?: string | null }   | null;
+  trailer?: { id: number; trailer_number?: string | null } | null;
+}
+
+/**
+ * How a cost row names the asset it belongs to.
+ *
+ * Trailers are prefixed and trucks are not, because the two numbering schemes
+ * are independent and a bare "2051" in a column that also holds truck numbers
+ * tells the reader nothing about which kind of unit it is.
+ *
+ * Returns a list rather than one string because a row can legitimately carry
+ * both: one shop visit on one invoice covering a tractor and the trailer behind
+ * it is a real work order, and MaintenanceRecord declines to enforce otherwise
+ * for exactly that reason. Callers decide whether to show the second entry
+ * inline or on a sub-line; none of them should assume there is only one.
+ */
+export function unitLabels(row: UnitRef): string[] {
+  const out: string[] = [];
+
+  if (row.truck) {
+    out.push(`Truck ${row.truck.truck_number ?? `#${row.truck.id}`}`);
+  }
+  if (row.trailer) {
+    out.push(`Trailer ${row.trailer.trailer_number ?? `#${row.trailer.id}`}`);
+  }
+
+  return out;
+}
+
+/**
+ * The key a per-unit grouping should bucket a row under.
+ *
+ * A row carrying both units books to the tractor, so the same cost is never
+ * counted twice across two rows of the same report. That does hide the
+ * trailer's share of a combined invoice — the alternative was double-counting
+ * the total, which is worse in a report somebody reads as spend.
+ */
+export function unitKey(row: UnitRef): string {
+  if (row.truck)   return `truck:${row.truck.id}`;
+  if (row.trailer) return `trailer:${row.trailer.id}`;
+  return "unassigned";
+}
+
+/**
  * Money for display.
  *
  * Returns null when the figure is absent, which is a real state rather than
@@ -219,6 +277,34 @@ export function money(amount?: string | null, currency = "USD"): string | null {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+/**
+ * The per-unit discount on a fuel purchase — the "45 cents off a gallon" a
+ * fuel card is sold on.
+ *
+ * Derived from the two prices rather than from the provider's total saved:
+ * divide the total by the gallons and a rounded total turns into a wrong
+ * per-gallon figure, whereas the prices are stored at four decimals for
+ * exactly this subtraction.
+ *
+ * Null unless both prices are present, which covers the row having no fuel
+ * detail, the provider not reporting retail, and a caller without
+ * `expenses.view_amounts` seeing the prices stripped. Also null when the
+ * difference is not a saving — a card that beat nothing should show nothing
+ * rather than a negative discount.
+ */
+export function unitSavings(
+  paid?: string | null,
+  retail?: string | null,
+  currency = "USD",
+): string | null {
+  if (!paid || !retail) return null;
+
+  const diff = Number(retail) - Number(paid);
+  if (Number.isNaN(diff) || diff <= 0) return null;
+
+  return money(String(diff), currency);
 }
 
 /** Gallons, miles and the like — plain numbers with thousands separators. */

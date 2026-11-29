@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Wrench, AlertTriangle, CalendarClock, CircleDollarSign, Plus, Trash2, Pencil,
-  ChevronRight,
+  ChevronRight, Paperclip,
 } from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, ActionsMenu, Modal, SlideDrawer, DrawerSection,
@@ -9,23 +9,61 @@ import {
 } from "../lib/ui";
 import {
   apiListMaintenance, apiMaintenanceDue, apiMaintenanceVendors,
-  apiMaintenanceTrucks, apiCreateMaintenance, apiDeleteMaintenance, apiListTrucks,
+  apiMaintenanceTrucks, apiCreateMaintenance, apiUpdateMaintenance,
+  apiDeleteMaintenance, apiListTrucks, apiListTrailers,
   apiListMaintenanceSchedules, apiCreateMaintenanceSchedule,
-  apiUpdateMaintenanceSchedule, apiDeleteMaintenanceSchedule, ApiError,
+  apiDeleteMaintenanceSchedule, apiUploadAttachment, ApiError,
   type MaintenanceItem, type MaintenanceDueItem, type MaintenanceVendorRow,
   type MaintenanceScheduleItem, type MaintenanceTruckRow, type TruckItem,
+  type TrailerItem, type MaintenanceLine,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { can } from "../lib/permissions";
 import { useRefData } from "../lib/data";
+import DocumentTiles, { type StagedDocument } from "../components/DocumentTiles";
 import { formatDate } from "../lib/validators";
 import {
   serviceLabel, dueLabel, dueColor, maintenanceStateLabel,
-  maintenanceStateColor, kindLabel, money, num,
+  maintenanceStateColor, kindLabel, money, num, unitLabels,
 } from "../lib/expenses";
 
 type Tab = "due" | "records" | "schedules" | "vendors";
 
+/** A repair being typed into the Add Service modal, before it is a row. */
+type ServiceLineDraft = { serviceType: string; description: string; cost: string };
+
+/**
+ * What a visit's four document kinds are called. The set itself is the API's,
+ * served in RefData — these are only the names, the same division of labour
+ * DocumentsSection makes for a load's paperwork.
+ */
+const DOC_LABELS: Record<string, string> = {
+  invoice:    "Invoice",
+  work_order: "Work Order",
+  photo:      "Photos",
+  other:      "Other",
+};
+
+const DOC_HINTS: Record<string, string> = {
+  invoice:    "What the shop billed",
+  work_order: "What the visit was opened against",
+  photo:      "The condition being paid for, before and after",
+  other:      "Warranty cards, parts lists, inspection reports",
+};
+
+const DOC_FALLBACK_TYPES = ["invoice", "work_order", "photo", "other"];
+
 export default function Maintenance() {
   const { data: ref } = useRefData();
+  const { user } = useAuth();
+
+  // The modal is a write surface, so it is only offered to a role that could
+  // actually save it. canSeeAmounts is a separate question on purpose: repair
+  // costs are gated by an Expenses field permission, not a Maintenance one, so
+  // a role can hold maintenance.edit and still be served a record with no
+  // figures in it at all.
+  const canEdit       = can(user, "maintenance.edit");
+  const canSeeAmounts = can(user, "expenses.view_amounts");
 
   const [tab, setTab] = useState<Tab>("due");
 
@@ -34,13 +72,23 @@ export default function Maintenance() {
   const [schedules, setSchedules] = useState<MaintenanceScheduleItem[]>([]);
   const [vendors,   setVendors]   = useState<MaintenanceVendorRow[]>([]);
   const [trucks,    setTrucks]    = useState<TruckItem[]>([]);
+  const [trailers,  setTrailers]  = useState<TrailerItem[]>([]);
   const [truckRows, setTruckRows] = useState<MaintenanceTruckRow[]>([]);
 
   const [openTruck,  setOpenTruck]  = useState<TruckItem | null>(null);
   const [completing, setCompleting] = useState<{ truck: TruckItem; due: MaintenanceDueItem } | null>(null);
+  const [editing,    setEditing]    = useState<MaintenanceItem | null>(null);
 
   const [serviceType, setServiceType] = useState("");
   const [state,       setState]       = useState("");
+  /**
+   * The Unit filter on Service history, holding `truck:<id>` or `trailer:<id>`.
+   *
+   * One control rather than two: a record belongs to a truck, a trailer, or
+   * both, and two selects would invite picking one of each — which the API
+   * reads as an AND and matches only the combined work orders.
+   */
+  const [unit,        setUnit]        = useState("");
 
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState<string | null>(null);
@@ -48,20 +96,41 @@ export default function Maintenance() {
   const [addingSchedule, setAddingSchedule] = useState(false);
   const [toast,   setToast]   = useState<{ ok: boolean; msg: string } | null>(null);
 
+  /**
+   * Trucks and trailers in one list, each labelled with its kind.
+   *
+   * Prefixed rather than grouped: the two numbering schemes are independent,
+   * so "2051" alone does not say which kind of unit it is.
+   */
+  const unitOptions = useMemo(() => [
+    ...trucks.map((t) => ({
+      value: `truck:${t.id}`,
+      label: `Truck ${t.truck_number ?? `#${t.id}`}`,
+    })),
+    ...trailers.map((t) => ({
+      value: `trailer:${t.id}`,
+      label: `Trailer ${t.trailer_number ?? `#${t.id}`}`,
+    })),
+  ], [trucks, trailers]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [dueRows, recordRows, scheduleRows, vendorRows, truckList, truckRollup] = await Promise.all([
+      const [dueRows, recordRows, scheduleRows, vendorRows, truckList, trailerList, truckRollup] = await Promise.all([
         apiMaintenanceDue(),
         apiListMaintenance({
           count: 100,
           service_type: serviceType ? [serviceType] : undefined,
           state: state ? [state] : undefined,
+          // One control, two API params. Only the chosen one is sent.
+          truck:   unit.startsWith("truck:")   ? Number(unit.slice(6)) : undefined,
+          trailer: unit.startsWith("trailer:") ? Number(unit.slice(8)) : undefined,
         }),
         apiListMaintenanceSchedules(),
         apiMaintenanceVendors(),
         apiListTrucks(),
+        apiListTrailers(),
         apiMaintenanceTrucks(),
       ]);
       setDue(dueRows);
@@ -69,6 +138,7 @@ export default function Maintenance() {
       setSchedules(scheduleRows);
       setVendors(vendorRows);
       setTrucks(truckList);
+      setTrailers(trailerList);
       setTruckRows(truckRollup);
       setOpenTruck((prev) => (prev ? truckList.find((t) => t.id === prev.id) ?? null : null));
     } catch (e) {
@@ -76,9 +146,18 @@ export default function Maintenance() {
     } finally {
       setLoading(false);
     }
-  }, [serviceType, state]);
+  }, [serviceType, state, unit]);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  // Keep an open Edit Service modal pointed at the freshest copy of its
+  // record. Attaching a document refetches the records, and the modal holds a
+  // snapshot — without this it would go on showing the tiles as they were
+  // before the upload. The modal's `key` is the record id, so replacing the
+  // object does not remount it and half-typed edits survive.
+  useEffect(() => {
+    setEditing(prev => (prev ? records.find(r => r.id === prev.id) ?? prev : prev));
+  }, [records]);
 
   function showToast(ok: boolean, msg: string) {
     setToast({ ok, msg });
@@ -182,6 +261,13 @@ export default function Maintenance() {
             options={(ref?.maintenanceStates ?? []).map((s) => ({ value: s, label: maintenanceStateLabel(s) }))}
             width={150}
           />
+          <FilterSelect
+            label="Units"
+            value={unit}
+            onChange={setUnit}
+            options={unitOptions}
+            width={170}
+          />
         </div>
       )}
 
@@ -230,7 +316,7 @@ export default function Maintenance() {
         ) : tab === "due" ? (
           <TrucksTable trucks={trucks} due={due} rollup={truckRows} onOpen={setOpenTruck} />
         ) : tab === "records" ? (
-          <RecordsTable rows={records} onDelete={handleDelete} />
+          <RecordsTable rows={records} onEdit={setEditing} onDelete={handleDelete} canEdit={canEdit} />
         ) : tab === "schedules" ? (
           <SchedulesTable rows={schedules} onDelete={handleDeleteSchedule} />
         ) : (
@@ -248,35 +334,37 @@ export default function Maintenance() {
         />
       )}
 
-      {(adding || completing) && (
+      {(adding || completing || editing) && (
         <AddServiceModal
+          // Seeded from props in its state initialisers, so switching straight
+          // from one record to another has to remount it to re-read them.
+          key={editing?.id ?? "new"}
           serviceTypes={ref?.maintenanceServiceTypes ?? []}
           kinds={ref?.maintenanceKinds ?? []}
           states={ref?.maintenanceStates ?? []}
           trucks={trucks}
+          trailers={trailers}
+          editing={editing ?? undefined}
+          canSeeAmounts={canSeeAmounts}
           initial={completing ? {
             truckId: completing.truck.id,
             serviceType: completing.due.service_type,
             odometer: completing.truck.current_mileage ?? null,
           } : undefined}
-          onClose={() => { setAdding(false); setCompleting(null); }}
-          onSaved={async (saved) => {
-            // Completing a due service is two facts: the work happened, and
-            // the interval it was due on starts counting from here. The
-            // record is the first; without the second the line stays overdue
-            // for ever, however much work gets logged against it.
-            if (completing && saved.state === "completed" && saved.performedOn) {
-              await apiUpdateMaintenanceSchedule(completing.due.schedule_id, {
-                lastServiceOn: saved.performedOn,
-                lastServiceOdometer: saved.odometerMiles,
-              });
-            }
-
+          onRefresh={loadData}
+          onClose={() => { setAdding(false); setCompleting(null); setEditing(null); }}
+          onSaved={async () => {
+            // The interval the service satisfied is advanced server-side by
+            // MaintenanceRecordManager, so every path that records completed
+            // work clears the due line — this one, Add Service, the API.
             const completed = Boolean(completing);
+            const edited    = Boolean(editing);
             setAdding(false);
             setCompleting(null);
+            setEditing(null);
             await loadData();
-            showToast(true, completed ? "Service completed." : "Service recorded.");
+            showToast(true, edited ? "Record updated."
+              : completed ? "Service completed." : "Service recorded.");
           }}
           onError={(msg) => showToast(false, msg)}
         />
@@ -297,12 +385,70 @@ export default function Maintenance() {
 
 // ─── Tables ──────────────────────────────────────────────────────────────────
 
-function RecordsTable({ rows, onDelete }: { rows: MaintenanceItem[]; onDelete: (r: MaintenanceItem) => void }) {
-  const headers = ["Date", "Truck", "Service", "Kind", "Vendor", "Odometer", "Cost", "State", ""];
+/**
+ * What was done on a visit. One repair reads as it always did; several list
+ * out, because a shop invoice covering an oil change, a brake job and two
+ * steer tires is one visit and showing only the first of them is what made
+ * people enter it as three records.
+ *
+ * Falls back to the record's own columns for anything the API answered
+ * without a breakdown.
+ */
+function ServiceCell({ record }: { record: MaintenanceItem }) {
+  const lines: MaintenanceLine[] = record.service_lines ?? [];
+
+  if (lines.length <= 1) {
+    const only = lines[0];
+
+    return (
+      <>
+        <div className="text-xs font-mono text-foreground">
+          {serviceLabel(only?.service_type ?? record.service_type)}
+        </div>
+        {(only?.description ?? record.description) && (
+          <div className="text-[11px] text-muted-foreground mt-0.5">
+            {only?.description ?? record.description}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="text-[11px] font-mono text-muted-foreground">{lines.length} repairs</div>
+      {lines.map((line) => (
+        <div key={line.id} className="flex items-baseline gap-2">
+          <span className="text-muted-foreground/40 text-[11px] font-mono">·</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-mono text-foreground">{serviceLabel(line.service_type)}</div>
+            {line.description && (
+              <div className="text-[11px] text-muted-foreground">{line.description}</div>
+            )}
+          </div>
+          {/* Absent, not null, for a role without expenses.view_amounts. */}
+          {money(line.cost) && (
+            <span className="text-[11px] font-mono text-muted-foreground whitespace-nowrap">
+              {money(line.cost)}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RecordsTable({ rows, onEdit, onDelete, canEdit }: {
+  rows: MaintenanceItem[];
+  onEdit: (r: MaintenanceItem) => void;
+  onDelete: (r: MaintenanceItem) => void;
+  canEdit: boolean;
+}) {
+  const headers = ["Date", "Unit", "Service", "Kind", "Vendor", "Odometer", "Cost", "Docs", "State", ""];
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[950px]">
+      <table className="w-full min-w-[1010px]">
         <thead>
           <tr className="border-b border-border bg-muted/40">
             {headers.map((h, i) => (
@@ -316,10 +462,25 @@ function RecordsTable({ rows, onDelete }: { rows: MaintenanceItem[]; onDelete: (
               <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">
                 {r.performed_on ? formatDate(r.performed_on) : r.scheduled_for ? `${formatDate(r.scheduled_for)} (planned)` : "—"}
               </td>
-              <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">{r.truck?.truck_number ?? "—"}</td>
-              <td className="px-3 py-2.5">
-                <div className="text-xs font-mono text-foreground">{serviceLabel(r.service_type)}</div>
-                {r.description && <div className="text-[11px] text-muted-foreground mt-0.5">{r.description}</div>}
+              {/* Both when the visit covered both — one invoice, one tractor,
+                  one trailer — with the second on its own line so the column
+                  stays narrow. */}
+              <td className="px-3 py-2.5 whitespace-nowrap">
+                {unitLabels(r).length === 0
+                  ? <span className="text-xs font-mono text-foreground">—</span>
+                  : unitLabels(r).map((label, i) => (
+                      <div
+                        key={label}
+                        className={i === 0
+                          ? "text-xs font-mono text-foreground"
+                          : "text-[11px] text-muted-foreground mt-0.5"}
+                      >
+                        {label}
+                      </div>
+                    ))}
+              </td>
+              <td className="px-3 py-2.5 min-w-[260px]">
+                <ServiceCell record={r} />
               </td>
               <td className="px-3 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">{kindLabel(r.kind)}</td>
               <td className="px-3 py-2.5">
@@ -336,10 +497,28 @@ function RecordsTable({ rows, onDelete }: { rows: MaintenanceItem[]; onDelete: (
                 )}
               </td>
               <td className="px-3 py-2.5 whitespace-nowrap">
+                {/* The count rather than a bare clip: a shop visit routinely
+                    carries an invoice and a photograph, and "how many" is the
+                    question somebody chasing a warranty claim is asking. */}
+                {r.documents?.length
+                  ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-400">
+                      <Paperclip size={12} />
+                      {r.documents.length > 1 && (
+                        <span className="text-[11px] font-mono">{r.documents.length}</span>
+                      )}
+                    </span>
+                  )
+                  : <span className="text-[11px] text-muted-foreground/40">—</span>}
+              </td>
+              <td className="px-3 py-2.5 whitespace-nowrap">
                 <StatusPill label={maintenanceStateLabel(r.state)} color={maintenanceStateColor(r.state)} />
               </td>
               <td className="px-3 py-2.5">
-                <ActionsMenu items={[{ label: "Delete", onClick: () => onDelete(r), icon: Trash2, variant: "danger" }]} />
+                <ActionsMenu items={[
+                  ...(canEdit ? [{ label: "Edit", onClick: () => onEdit(r), icon: Pencil }] : []),
+                  { label: "Delete", onClick: () => onDelete(r), icon: Trash2, variant: "danger" as const },
+                ]} />
               </td>
             </tr>
           ))}
@@ -447,6 +626,9 @@ function VendorsTable({ rows }: { rows: MaintenanceVendorRow[] }) {
  * the date, and quoting the miles there would read as reassurance.
  */
 function dueDetail(d: MaintenanceDueItem): string {
+  // No last service means no countdown to quote — the interval is set and
+  // waiting on a date, which is what the pill beside this says.
+  if (d.due_state === "never_serviced") return "no history";
   if (d.miles_until_due !== null && d.miles_until_due < 0) return `${num(Math.abs(d.miles_until_due))} mi over`;
   if (d.days_until_due !== null && d.days_until_due < 0) return `${Math.abs(d.days_until_due)} days over`;
   if (d.miles_until_due !== null) return `${num(d.miles_until_due)} mi left`;
@@ -480,11 +662,12 @@ function TrucksTable({ trucks, due, rollup, onOpen }: {
   // `due` arrives worst-first, so the first line matching a truck is also the
   // most urgent thing that truck owes.
   const health = useMemo(() => {
-    const map = new Map<number, { overdue: number; soon: number; next?: MaintenanceDueItem }>();
+    const map = new Map<number, { overdue: number; soon: number; never: number; next?: MaintenanceDueItem }>();
     for (const d of due) {
-      const entry = map.get(d.truck_id) ?? { overdue: 0, soon: 0 };
+      const entry = map.get(d.truck_id) ?? { overdue: 0, soon: 0, never: 0 };
       if (d.due_state === "overdue") entry.overdue += 1;
       if (d.due_state === "due_soon") entry.soon += 1;
+      if (d.due_state === "never_serviced") entry.never += 1;
       if (!entry.next) entry.next = d;
       map.set(d.truck_id, entry);
     }
@@ -500,7 +683,8 @@ function TrucksTable({ trucks, due, rollup, onOpen }: {
       const h = health.get(id);
       if (h?.overdue) return 0;
       if (h?.soon) return 1;
-      return 2;
+      if (h?.never) return 2;
+      return 3;
     };
 
     return [...trucks].sort((a, b) =>
@@ -545,9 +729,11 @@ function TrucksTable({ trucks, due, rollup, onOpen }: {
                     ? <StatusPill label={`${h.overdue} overdue`} color={dueColor("overdue")} />
                     : h?.soon
                       ? <StatusPill label={`${h.soon} due soon`} color={dueColor("due_soon")} />
-                      : h
-                        ? <StatusPill label="On track" color={dueColor("on_track")} />
-                        : <span className="text-xs font-mono text-muted-foreground">No intervals</span>}
+                      : h?.never
+                        ? <StatusPill label={`${h.never} never serviced`} color={dueColor("never_serviced")} />
+                        : h
+                          ? <StatusPill label="On track" color={dueColor("on_track")} />
+                          : <span className="text-xs font-mono text-muted-foreground">No intervals</span>}
                 </td>
                 <td className="px-3 py-2.5 whitespace-nowrap">
                   {next ? (
@@ -639,8 +825,8 @@ function TruckDrawer({ truck, due, schedules, onComplete, onClose }: {
       <DrawerSection title="Due & overdue">
         {due.length === 0 ? (
           <p className="text-[11px] text-muted-foreground px-1">
-            No interval applies to this truck yet, or it has never been serviced — either
-            way there is nothing to count down from.
+            No interval applies to this truck yet. Add one here or on the Service
+            intervals tab and it will appear with its countdown.
           </p>
         ) : (
           <div className="flex flex-col divide-y divide-border/50">
@@ -649,9 +835,16 @@ function TruckDrawer({ truck, due, schedules, onComplete, onClose }: {
                 <div className="min-w-0">
                   <div className="text-xs font-mono text-foreground">{serviceLabel(d.service_type)}</div>
                   <div className="text-[11px] text-muted-foreground mt-0.5">
-                    {num(d.next_due_mileage) ? `at ${num(d.next_due_mileage)} mi` : null}
-                    {d.next_due_mileage !== null && d.next_due_on ? " · " : null}
-                    {d.next_due_on ? `by ${formatDate(d.next_due_on)}` : null}
+                    {d.due_state === "never_serviced"
+                      ? `every ${[
+                          d.interval_miles !== null ? `${num(d.interval_miles)} mi` : null,
+                          d.interval_days !== null ? `${d.interval_days} days` : null,
+                        ].filter(Boolean).join(" / ")}`
+                      : <>
+                          {num(d.next_due_mileage) ? `at ${num(d.next_due_mileage)} mi` : null}
+                          {d.next_due_mileage !== null && d.next_due_on ? " · " : null}
+                          {d.next_due_on ? `by ${formatDate(d.next_due_on)}` : null}
+                        </>}
                     {d.overridden ? " · custom interval" : null}
                   </div>
                 </div>
@@ -708,63 +901,162 @@ function TruckDrawer({ truck, due, schedules, onComplete, onClose }: {
 
 // ─── Add service ─────────────────────────────────────────────────────────────
 
-function AddServiceModal({ serviceTypes, kinds, states, trucks, initial, onClose, onSaved, onError }: {
+function AddServiceModal({ serviceTypes, kinds, states, trucks, trailers, initial, editing, canSeeAmounts, onClose, onSaved, onRefresh, onError }: {
   serviceTypes: string[];
   kinds: string[];
   states: string[];
   trucks: TruckItem[];
+  trailers: TrailerItem[];
   /** Set when a due line is being closed out, which prefills and renames it. */
   initial?: { truckId: number; serviceType: string; odometer: number | null };
+  /** Set when a saved visit is being corrected, which prefills all of it. */
+  editing?: MaintenanceItem;
+  /** Whether the caller is shown money at all — see the omission in save(). */
+  canSeeAmounts: boolean;
   onClose: () => void;
-  onSaved: (saved: { state: string; performedOn: string | null; odometerMiles: number | null }) => void | Promise<void>;
+  onSaved: () => void | Promise<void>;
+  /** Reload the records without closing — the documents tiles need it. */
+  onRefresh: () => void | Promise<void>;
   onError: (msg: string) => void;
 }) {
   const today = new Date().toISOString().slice(0, 10);
 
-  const [kind,        setKind]        = useState("service");
-  const [state,       setState]       = useState("completed");
-  const [serviceType, setServiceType] = useState(initial?.serviceType ?? "oil_change");
-  const [truckId,     setTruckId]     = useState(initial ? String(initial.truckId) : "");
-  const [description, setDescription] = useState("");
-  const [performedOn, setPerformedOn] = useState(today);
-  const [odometer,    setOdometer]    = useState(initial?.odometer == null ? "" : String(initial.odometer));
-  const [vendor,      setVendor]      = useState("");
-  const [workOrder,   setWorkOrder]   = useState("");
-  const [cost,        setCost]        = useState("");
-  const [notes,       setNotes]       = useState("");
+  // Hooks rather than more props: the enum lists are passed in because the
+  // page already had them, but the document kinds and the caller's upload
+  // permission are needed nowhere else on it.
+  const { user } = useAuth();
+  const { data: ref } = useRefData();
+  const documentTypes = ref?.maintenanceDocumentTypes ?? DOC_FALLBACK_TYPES;
+  const canAttach = can(user, "maintenance.upload_documents");
+
+  const [kind,        setKind]        = useState(editing?.kind ?? "service");
+  const [state,       setState]       = useState(editing?.state ?? "completed");
+  const [truckId,     setTruckId]     = useState(
+    editing ? (editing.truck ? String(editing.truck.id) : "")
+            : initial ? String(initial.truckId) : ""
+  );
+  // No `initial` branch: a due line is always a truck's, because the due
+  // report is per truck.
+  const [trailerId,   setTrailerId]   = useState(
+    editing && editing.trailer ? String(editing.trailer.id) : ""
+  );
+  // One input for two columns. A visit has either a date it happened or a date
+  // it is booked for, never both, and which one it is follows from the state —
+  // so the field reads whichever is set and save() routes it back.
+  const [performedOn, setPerformedOn] = useState(
+    editing ? (editing.performed_on ?? editing.scheduled_for ?? today) : today
+  );
+  const [odometer,    setOdometer]    = useState(
+    editing ? (editing.odometer_miles == null ? "" : String(editing.odometer_miles))
+            : initial?.odometer == null ? "" : String(initial.odometer)
+  );
+  const [vendor,      setVendor]      = useState(editing?.vendor_name ?? "");
+  const [invoice,     setInvoice]     = useState(editing?.invoice_number ?? "");
+  const [workOrder,   setWorkOrder]   = useState(editing?.work_order_number ?? "");
+  const [notes,       setNotes]       = useState(editing?.notes ?? "");
   const [saving,      setSaving]      = useState(false);
+  /** Only used while creating — an existing visit uploads straight away. */
+  const [docs,        setDocs]        = useState<StagedDocument[]>([]);
+
+  // One row per repair. A visit starts as one row, which is what it was
+  // before the breakdown existed, and "Add Another Service" grows it — so a
+  // shop invoice covering four jobs is entered once rather than four times.
+  // Editing starts from the saved rows; the API guarantees at least one, and
+  // the fallback keeps the form usable if that ever stops holding.
+  const [lines, setLines] = useState<ServiceLineDraft[]>(() => {
+    const saved = editing?.service_lines ?? [];
+    if (saved.length > 0) {
+      return saved.map((l) => ({
+        serviceType: l.service_type,
+        description: l.description ?? "",
+        cost: l.cost ?? "",
+      }));
+    }
+    return [{
+      serviceType: initial?.serviceType ?? editing?.service_type ?? "oil_change",
+      description: "",
+      cost: "",
+    }];
+  });
+
+  function patchLine(index: number, patch: Partial<ServiceLineDraft>) {
+    setLines((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
 
   const isEstimate = kind === "estimate";
-  const valid = serviceType !== "";
+  const valid = lines.length > 0 && lines.every((l) => l.serviceType !== "");
+
+  // Line costs live in the expense_amounts serializer group, so a role without
+  // expenses.view_amounts is served the breakdown with every figure absent.
+  // There is nothing to send back in that case, so the rows are shown as text
+  // and save() omits the collection. Creating is unaffected: a new visit has
+  // no saved figures to lose.
+  const linesEditable = !editing || canSeeAmounts;
+
+  // Shown as the visit's total, which is what the API stores on the record
+  // and what the ledger line will read. Summing here keeps the figure on
+  // screen honest while the rows are still being typed.
+  const total = lines.reduce((sum, l) => sum + (l.cost ? Number(l.cost) : 0), 0);
 
   async function save() {
     if (!valid) return;
     setSaving(true);
 
-    const performed     = state === "completed" ? performedOn : null;
-    const odometerMiles = odometer ? Number(odometer) : null;
+    const payload: Record<string, unknown> = {
+      kind,
+      state,
+      truck: truckId ? Number(truckId) : null,
+      trailer: trailerId ? Number(trailerId) : null,
+      // The one date input, routed to the column the state implies. Never both
+      // null: a PATCH submits with clearMissing off, so an explicit null
+      // clears, and a job opened only to fix its vendor name must not come out
+      // the other side with no date on it.
+      performedOn:  state === "completed" ? performedOn : null,
+      scheduledFor: state === "completed" ? null : performedOn,
+      odometerMiles: odometer ? Number(odometer) : null,
+      vendorName: vendor || null,
+      invoiceNumber: invoice || null,
+      workOrderNumber: workOrder || null,
+      notes: notes || null,
+    };
+
+    // The repairs, sent complete. The API totals them onto the record — into
+    // estimatedCost for a quote and cost for finished work, so neither figure
+    // is sent from here — and clears one service interval per repair, which is
+    // why four jobs on one invoice have to arrive as four rows rather than one
+    // summarised line. Omitted when the caller was not shown the costs: PATCH
+    // is partial, so an absent key leaves the saved rows and the total alone,
+    // where sending these blanks would null the record's cost and retire the
+    // expense line behind it.
+    if (linesEditable) {
+      payload.serviceLines = lines.map((l) => ({
+        serviceType: l.serviceType,
+        description: l.description || null,
+        cost: l.cost ? Number(l.cost) : null,
+      }));
+    }
 
     try {
-      await apiCreateMaintenance({
-        kind,
-        state,
-        serviceType,
-        truck: truckId ? Number(truckId) : null,
-        description: description || null,
-        performedOn: performed,
-        scheduledFor: state === "scheduled" ? performedOn : null,
-        odometerMiles,
-        vendorName: vendor || null,
-        workOrderNumber: workOrder || null,
-        // An estimate quotes; only finished work has an actual cost, and only
-        // an actual cost reaches the ledger.
-        estimatedCost: isEstimate && cost ? Number(cost) : null,
-        cost: !isEstimate && cost ? Number(cost) : null,
-        notes: notes || null,
-      });
-      await onSaved({ state, performedOn: performed, odometerMiles });
+      if (editing) {
+        await apiUpdateMaintenance(editing.id, payload);
+      } else {
+        const created = await apiCreateMaintenance(payload);
+
+        // The files could not ride along with the POST — they are uploaded
+        // against a record id, which did not exist until a moment ago.
+        // Sequential rather than parallel so a rejected file reports itself
+        // rather than being one of four simultaneous failures.
+        for (const doc of docs) {
+          await apiUploadAttachment("maintenance", created.id, doc.file, doc.type);
+        }
+      }
+      await onSaved();
     } catch (e) {
-      onError(e instanceof ApiError ? e.message : "Could not record the service.");
+      // The visit itself may well have been saved — this also catches a
+      // document the API refused — so the message says what to check rather
+      // than claiming nothing happened.
+      onError(e instanceof ApiError ? e.message
+        : editing ? "Could not save the changes." : "Could not record the service.");
     } finally {
       setSaving(false);
     }
@@ -774,61 +1066,181 @@ function AddServiceModal({ serviceTypes, kinds, states, trucks, initial, onClose
     <Modal
       open
       onClose={onClose}
-      title={initial ? "Complete Service" : "Add Service"}
-      subtitle={initial
-        ? "Record the work and start the interval counting again."
-        : "Record work done, planned, or quoted."}
+      title={editing ? "Edit Service" : initial ? "Complete Service" : "Add Service"}
+      subtitle={editing
+        ? "Correct the visit. Its total and expense line are recalculated on save."
+        : initial
+          ? "Record the work and start the interval counting again."
+          : "Record work done, planned, or quoted."}
       width={620}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Btn variant="outline" onClick={onClose}>Cancel</Btn>
           <Btn variant="primary" onClick={save} disabled={!valid || saving}>
-            {saving ? "Saving…" : initial ? "Complete Service" : "Save Service"}
+            {saving ? "Saving…"
+              : editing ? "Save Changes"
+                : initial ? "Complete Service" : "Save Service"}
           </Btn>
         </div>
       }
     >
       <div className="flex flex-col gap-3">
-        <DrawerFieldRow cols={3}>
+        <DrawerFieldRow cols={2}>
           <DrawerSelect label="Kind" value={kind} onChange={setKind}>
             {kinds.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}
           </DrawerSelect>
           <DrawerSelect label="State" value={state} onChange={setState}>
             {states.map((s) => <option key={s} value={s}>{maintenanceStateLabel(s)}</option>)}
           </DrawerSelect>
-          <DrawerSelect label="Service" value={serviceType} onChange={setServiceType} required>
-            {serviceTypes.map((s) => <option key={s} value={s}>{serviceLabel(s)}</option>)}
-          </DrawerSelect>
         </DrawerFieldRow>
 
-        <DrawerFieldRow cols={2}>
+        {/* Truck and trailer are independent, not a choice between the two.
+            A work order covering a tractor and the trailer behind it on one
+            visit is a real invoice, and the API records it against both
+            rather than forcing the cost onto whichever one was typed. */}
+        <DrawerFieldRow cols={3}>
           <DrawerSelect label="Truck" value={truckId} onChange={setTruckId}>
             <option value="">Unassigned</option>
             {trucks.map((t) => <option key={t.id} value={String(t.id)}>{t.truck_number ?? `#${t.id}`}</option>)}
           </DrawerSelect>
+          <DrawerSelect label="Trailer" value={trailerId} onChange={setTrailerId}>
+            <option value="">Unassigned</option>
+            {trailers.map((t) => <option key={t.id} value={String(t.id)}>{t.trailer_number ?? `#${t.id}`}</option>)}
+          </DrawerSelect>
           <DrawerField
-            label={state === "scheduled" ? "Scheduled for" : "Performed on"}
+            label={state === "completed" ? "Performed on" : "Scheduled for"}
             type="date" value={performedOn} onChange={setPerformedOn}
           />
         </DrawerFieldRow>
 
-        <DrawerField label="Description" value={description} onChange={setDescription} />
+        {/* The repairs. Everything above and below belongs to the visit and
+            is shared by all of them — one truck, one date, one shop, one
+            invoice — which is the whole point of entering them together. */}
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-3">
+          <div className="flex items-baseline justify-between">
+            <span className="text-xs font-mono text-muted-foreground tracking-wider">
+              {lines.length > 1 ? `Services (${lines.length})` : "Services"}
+            </span>
+            {total > 0 && (
+              <span className="text-xs font-mono font-semibold text-foreground">
+                Total {money(String(total))}
+              </span>
+            )}
+          </div>
 
-        <DrawerFieldRow cols={3}>
+          {linesEditable && lines.map((line, i) => (
+            <div key={i} className="flex items-end gap-2">
+              <div className="flex-1 min-w-0">
+                <DrawerFieldRow cols={3}>
+                  <DrawerSelect
+                    label="Service"
+                    value={line.serviceType}
+                    onChange={(v) => patchLine(i, { serviceType: v })}
+                    required
+                  >
+                    {serviceTypes.map((s) => <option key={s} value={s}>{serviceLabel(s)}</option>)}
+                  </DrawerSelect>
+                  <DrawerField
+                    label="Description"
+                    value={line.description}
+                    onChange={(v) => patchLine(i, { description: v })}
+                  />
+                  <DrawerField
+                    label={isEstimate ? "Quoted" : "Amount"}
+                    type="number" mono
+                    value={line.cost}
+                    onChange={(v) => patchLine(i, { cost: v })}
+                  />
+                </DrawerFieldRow>
+              </div>
+              {/* Enabled only once there is something to remove: a visit
+                  cannot have no repairs, and the API would seed one back. */}
+              <button
+                type="button"
+                aria-label={`Remove ${serviceLabel(line.serviceType)}`}
+                disabled={lines.length === 1}
+                onClick={() => setLines((rows) => rows.filter((_, j) => j !== i))}
+                className="mb-1.5 p-1.5 rounded text-muted-foreground transition-colors hover:text-red-400 hover:bg-muted disabled:opacity-25 disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+
+          {/* Shown as text rather than disabled inputs: DrawerSelect takes no
+              disabled prop, and a greyed-out form reads as broken rather than
+              as not-yours. */}
+          {!linesEditable && lines.map((line, i) => (
+            <div key={i} className="text-xs font-mono text-foreground">
+              {serviceLabel(line.serviceType)}
+              {line.description && <span className="text-muted-foreground"> — {line.description}</span>}
+            </div>
+          ))}
+
+          {linesEditable && (
+            <div>
+              <Btn
+                variant="outline"
+                onClick={() => setLines((rows) => [...rows, { serviceType: "oil_change", description: "", cost: "" }])}
+              >
+                <Plus size={11} className="inline mr-1" />Add Another Service
+              </Btn>
+            </div>
+          )}
+
+          <p className="text-[11px] text-muted-foreground">
+            {!linesEditable
+              ? "These repairs carry costs this role is not shown, so the breakdown is left as saved."
+              : isEstimate
+                ? "An estimate stays out of the ledger until the work is done."
+                : "Each repair clears its own service interval, and the total becomes one expense line."}
+          </p>
+        </div>
+
+        <DrawerFieldRow cols={2}>
           <DrawerField label="Vendor" value={vendor} onChange={setVendor} />
+          <DrawerField label="Invoice #" value={invoice} onChange={setInvoice} />
+        </DrawerFieldRow>
+
+        <DrawerFieldRow cols={2}>
           <DrawerField label="Work order #" value={workOrder} onChange={setWorkOrder} />
           <DrawerField label="Odometer (mi)" type="number" value={odometer} onChange={setOdometer} mono />
         </DrawerFieldRow>
 
-        <DrawerField
-          label={isEstimate ? "Estimated cost" : "Cost"}
-          type="number" value={cost} onChange={setCost} mono
-          hint={isEstimate
-            ? "An estimate stays out of the ledger until the work is done."
-            : "A completed service with a cost also creates its expense line."}
-        />
-
         <DrawerTextarea label="Notes" value={notes} onChange={setNotes} rows={2} />
+
+        {/* Last, under the invoice and work-order numbers it belongs with.
+            Two columns rather than four: the tiles are readable in a 620px
+            modal at that width and cramped at a quarter of it. */}
+        <div>
+          <div className="text-xs font-mono text-muted-foreground mb-2">Documents</div>
+          {editing ? (
+            <DocumentTiles
+              scope="maintenance"
+              mode="live"
+              cols={2}
+              types={documentTypes}
+              labels={DOC_LABELS}
+              hints={DOC_HINTS}
+              editable={canAttach}
+              parentId={editing.id}
+              documents={editing.documents ?? []}
+              onChanged={() => { void onRefresh(); }}
+            />
+          ) : (
+            <DocumentTiles
+              scope="maintenance"
+              mode="staged"
+              cols={2}
+              types={documentTypes}
+              labels={DOC_LABELS}
+              hints={DOC_HINTS}
+              editable={canAttach}
+              staged={docs}
+              onStagedChange={setDocs}
+            />
+          )}
+        </div>
       </div>
     </Modal>
   );

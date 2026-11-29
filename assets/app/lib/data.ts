@@ -50,6 +50,12 @@ export interface RefData {
   truckEngineTypes: string[];
   loadTypes: string[];
   /**
+   * What kind of paperwork a load attachment is, from
+   * App\Entity\LoadDocument::TYPES. The labels are DocumentsSection's —
+   * the API has no opinion about them — but the set is the API's.
+   */
+  loadDocumentTypes: string[];
+  /**
    * broker / shipper / 3pl, from App\Entity\Broker::TYPES. Served rather
    * than restated here for the same reason as the ledger's sets below —
    * BrokerType coerces anything outside the list back to "broker", so a
@@ -74,9 +80,17 @@ export interface RefData {
   expenseCategories: string[];
   expensePaymentMethods: string[];
   expenseReviewStatuses: string[];
+  /**
+   * What kind of paperwork an attachment is, on either side of the
+   * shop/ledger split — App\Entity\ExpenseDocument::TYPES and
+   * App\Entity\MaintenanceDocument::TYPES. Same arrangement as
+   * loadDocumentTypes above: the labels are the UI's, the sets are the API's.
+   */
+  expenseDocumentTypes: string[];
   maintenanceKinds: string[];
   maintenanceStates: string[];
   maintenanceServiceTypes: string[];
+  maintenanceDocumentTypes: string[];
   /** Why a driver left, for the retention page's Past Drivers tab. */
   driverSeparationReasons: string[];
   communicationChannels: string[];

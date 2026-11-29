@@ -4,7 +4,7 @@ import { AlertCircle, ArrowLeft, ChevronRight, Loader2, Plus } from "lucide-reac
 import { Btn } from "../lib/ui";
 import { captionCls } from "../lib/cells";
 import {
-  apiCreateLoad, apiAssignmentSuggestions, apiListBrokers, ApiError,
+  apiCreateLoad, apiAssignmentSuggestions, apiListBrokers, apiUploadAttachment, ApiError,
   type AssignmentSuggestionResponse, type BrokerItem,
 } from "../lib/api";
 import BasicInfoSection, { type StopWeather } from "../components/loads/BasicInfoSection";
@@ -23,6 +23,7 @@ import BrokerSection, {
   emptyBrokerForm, brokerFormToPayload, type BrokerFormState,
 } from "../components/loads/BrokerSection";
 import AssignmentSection from "../components/loads/AssignmentSection";
+import DocumentsSection, { type StagedDocument } from "../components/loads/DocumentsSection";
 import type { LoadMapPin, LoadMapStop } from "../components/loads/LoadMap";
 import { useStopsWeather } from "../components/loads/weatherPreview";
 import { toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
@@ -44,6 +45,8 @@ import {
  *   …  Equipment        — what the load needs hauled with
  *   …  Rate & Cost      — the money        ┐ side by side on a wide screen
  *   …  Notes            — free text        ┘
+ *   …  Documents        — the paperwork, staged here and uploaded once the
+ *                        load has an id to hang it on
  *
  * The stop cards are a list, not a fixed pickup-and-delivery pair: a load can
  * be collected from two shippers or dropped at three stores, and the schema
@@ -83,8 +86,18 @@ export default function LoadAdd() {
   const [suggestions,      setSuggestions]      = useState<AssignmentSuggestionResponse>({ items: [], selected: null });
   const [suggestLoading,   setSuggestLoading]   = useState(false);
 
+  // The paperwork, held here until the load exists — a file is uploaded
+  // against a load id, and there is no id on this page until Create returns.
+  const [docs, setDocs] = useState<StagedDocument[]>([]);
+
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState<string | null>(null);
+  /**
+   * Set only when the load saved but a document did not. The load exists
+   * from that moment on, so the primary button has to stop offering to
+   * create it again and start offering to go to it.
+   */
+  const [createdId, setCreatedId] = useState<number | null>(null);
 
   const weather = useStopsWeather(stops, pins);
 
@@ -227,6 +240,28 @@ export default function LoadAdd() {
         stops: stopsToPayload(stops, pins),
         ...(selectedDriverId ? { driver: Number(selectedDriverId) } : {}),
       });
+
+      // One at a time, and after the load rather than with it: a file cannot
+      // ride along in the load's JSON. A failure here must not cost the load
+      // that was just created, so the names that did not land are reported
+      // and the user is handed to the load page to retry there.
+      const failed: string[] = [];
+      for (const doc of docs) {
+        try {
+          await apiUploadAttachment("load", created.id, doc.file, doc.type);
+        } catch {
+          failed.push(doc.file.name);
+        }
+      }
+
+      if (failed.length > 0) {
+        setCreatedId(created.id);
+        setError(`Load created, but ${failed.join(", ")} could not be attached. Open the load to try again.`);
+        setSaving(false);
+
+        return;
+      }
+
       navigate(`/loads/${created.id}`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not create this load.");
@@ -294,15 +329,23 @@ export default function LoadAdd() {
           <h1 className="text-lg font-semibold text-foreground mt-1">New Load</h1>
         </div>
         <div className="flex items-center gap-2">
-          {!canCreate && (
+          {!canCreate && !createdId && (
             <span className={`${captionCls} hidden sm:block`}>Pickup &amp; delivery address required</span>
           )}
-          <Btn variant="outline" onClick={() => navigate("/loads")} disabled={saving}>Cancel</Btn>
-          <Btn variant="primary" disabled={!canCreate || saving} onClick={createLoad}>
-            {saving
-              ? <><Loader2 size={11} className="inline mr-1 animate-spin" /> Creating…</>
-              : <><Plus size={11} className="inline mr-1" /> Create Load</>}
+          <Btn variant="outline" onClick={() => navigate("/loads")} disabled={saving}>
+            {createdId ? "Loads" : "Cancel"}
           </Btn>
+          {createdId ? (
+            <Btn variant="primary" onClick={() => navigate(`/loads/${createdId}`)}>
+              Open Load
+            </Btn>
+          ) : (
+            <Btn variant="primary" disabled={!canCreate || saving} onClick={createLoad}>
+              {saving
+                ? <><Loader2 size={11} className="inline mr-1 animate-spin" /> Creating…</>
+                : <><Plus size={11} className="inline mr-1" /> Create Load</>}
+            </Btn>
+          )}
         </div>
       </div>
 
@@ -394,6 +437,16 @@ export default function LoadAdd() {
           columns={1}
         />
       </div>
+
+      {/* Last, and full width: four tiles side by side need the room, and the
+          rate confirmation is the only one of the three that is usually in
+          hand this early — the other tiles fill from the road. */}
+      <DocumentsSection
+        mode="staged"
+        sectionNumber={nextSection + 5}
+        staged={docs}
+        onStagedChange={setDocs}
+      />
     </div>
   );
 }

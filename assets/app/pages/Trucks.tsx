@@ -12,6 +12,7 @@ import {
   apiListTruckMakes, apiListTruckModels, type MakeItem, type ModelItem,
   apiUploadTruckImage, apiDeleteTruckImage, documentUrl,
   apiUploadTruckInspection, apiDeleteTruckInspection, type InspectionType,
+  apiUploadTruckRegistration, apiDeleteTruckRegistration, vehicleDocumentUrl,
   apiGetFleetLocations, type TruckLocation,
 } from "../lib/api";
 import { validateVIN, validateYear, validatePositiveInt, validateRequired, combineValidators, todayIsoDate, formatDate } from "../lib/validators";
@@ -152,7 +153,7 @@ type InspectionDocSlot = {
   onDelete: () => void;
 };
 
-function TruckFormFields({ form, set, errors, onBlur, makes, models, modelsLoading, trailers, currentTruckId, exteriorImage, inspectionDocs }: {
+function TruckFormFields({ form, set, errors, onBlur, makes, models, modelsLoading, trailers, currentTruckId, exteriorImage, inspectionDocs, registration }: {
   form: TruckForm;
   set: (k: keyof TruckForm, v: string) => void;
   errors: Record<string, string | null>;
@@ -177,6 +178,8 @@ function TruckFormFields({ form, set, errors, onBlur, makes, models, modelsLoadi
     federal: InspectionDocSlot;
     state:   InspectionDocSlot;
   };
+  /** Registration / cab card. Rendered beside Plate Expiration (edit mode only). */
+  registration?: InspectionDocSlot;
 }) {
   const { data: refData } = useRefData();
   const states       = refData?.states            ?? [];
@@ -222,7 +225,19 @@ function TruckFormFields({ form, set, errors, onBlur, makes, models, modelsLoadi
         </DrawerFieldRow>
         <DrawerFieldRow>
           <Field label="Plate Expiration" value={form.plateExpirationDate} type="date" onChange={v => set("plateExpirationDate", v)} />
-          <div />
+          {/* The cab card backs the three plate fields above it, so it sits with
+              them rather than with the inspection documents further down. */}
+          {registration ? (
+            <DrawerFileField
+              label="Registration"
+              hint="Photo or scan of the registration / cab card (PDF ok)"
+              accept="image/*,application/pdf"
+              imageUrl={registration.imageUrl}
+              busy={registration.busy}
+              onUpload={registration.onUpload}
+              onDelete={registration.onDelete}
+            />
+          ) : <div />}
         </DrawerFieldRow>
       </DrawerSection>
 
@@ -419,6 +434,8 @@ export default function Trucks() {
   const [imageBusy,     setImageBusy]     = useState(false);
   const [inspectionHashes, setInspectionHashes] = useState<{ federal: string | null; state: string | null }>({ federal: null, state: null });
   const [inspectionBusy,   setInspectionBusy]   = useState<InspectionType | null>(null);
+  const [registrationHash, setRegistrationHash] = useState<string | null>(null);
+  const [registrationBusy, setRegistrationBusy] = useState(false);
   const [positions,     setPositions]     = useState<TruckLocation[]>([]);
   const { data: refData } = useRefData();
   const imagesHost = refData?.imagesHost ?? "";
@@ -447,6 +464,7 @@ export default function Trucks() {
       federal: selected?.federal_inspection_hash ?? null,
       state:   selected?.state_inspection_hash   ?? null,
     });
+    setRegistrationHash(selected?.registration_hash ?? null);
   }, [selected]);
 
   async function loadData() {
@@ -672,6 +690,35 @@ export default function Trucks() {
     }
   }
 
+  async function handleUploadRegistration(file: File) {
+    if (!selected) return;
+    setRegistrationBusy(true);
+    try {
+      const res = await apiUploadTruckRegistration(selected.id, file);
+      setRegistrationHash(res.registrationHash);
+      showToast(true, "Registration uploaded");
+    } catch (e) {
+      showToast(false, e instanceof ApiError ? e.message : "Upload failed");
+    } finally {
+      setRegistrationBusy(false);
+    }
+  }
+
+  async function handleDeleteRegistration() {
+    if (!selected) return;
+    if (!window.confirm("Remove registration document?")) return;
+    setRegistrationBusy(true);
+    try {
+      await apiDeleteTruckRegistration(selected.id);
+      setRegistrationHash(null);
+      showToast(true, "Registration removed");
+    } catch (e) {
+      showToast(false, e instanceof ApiError ? e.message : "Delete failed");
+    } finally {
+      setRegistrationBusy(false);
+    }
+  }
+
   const total    = items.length;
   const active   = items.filter(t => t.status === 1).length;
   const inactive = items.filter(t => t.status === 0).length;
@@ -876,6 +923,12 @@ export default function Trucks() {
               onUpload: (file) => handleUploadInspection("state", file),
               onDelete: () => handleDeleteInspection("state"),
             },
+          } : undefined}
+          registration={drawerMode === "edit" && selected ? {
+            imageUrl: vehicleDocumentUrl(imagesHost, "trucks", registrationHash),
+            busy:     registrationBusy,
+            onUpload: handleUploadRegistration,
+            onDelete: handleDeleteRegistration,
           } : undefined}
         />
       </SlideDrawer>
