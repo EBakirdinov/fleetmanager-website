@@ -9,7 +9,9 @@ import {
 } from "../lib/api";
 import { driverLabel } from "../lib/loads";
 
-import BasicInfoSection, { type WeatherPreview } from "../components/loads/BasicInfoSection";
+import BasicInfoSection, {
+  type WeatherPreview, type DeadheadOrigin,
+} from "../components/loads/BasicInfoSection";
 import EditableSection from "../components/EditableSection";
 import LoadSummaryStrip from "../components/loads/LoadSummaryStrip";
 import PickupDetailsSection, {
@@ -167,13 +169,32 @@ export default function LoadEdit() {
     return () => { cancelled = true; };
   }, [deliveryPin?.lat, deliveryPin?.lng, deliveryDate, deliveryFrom, deliveryTo, deliveryLabel]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The routed figures behind Section 1's strip, the RPM cells under it, and
-  // the per-mile hints in Rate & Cost. Matched on driver name: unlike the Add
-  // page, this page knows who is driving but not which truck they took.
+  // The truck pin answers "where is he now", which is a map question. Matched
+  // on truck number where the load records one — that is the key the fleet
+  // cache is built on — falling back to the driver's name.
   const assignedDriver = load?.driver ? driverLabel(load.driver) : null;
-  const truckPin       = useTruckPin(null, assignedDriver);
-  const route          = useRouteSummary(routePins, truckPin);
-  const kpis           = toRouteKpis(route);
+  const truckPin       = useTruckPin(load?.equipment?.truck_number ?? null, assignedDriver);
+
+  // The deadhead is measured from the origin recorded on the load, which is a
+  // different question and used to be answered with the line above. A load
+  // picked up on the 9th and entered on the 30th was given the deadhead from
+  // wherever its truck sat on the 30th — reported by the client, and the
+  // reason these columns exist.
+  const originPin = useMemo<LoadMapPin | null>(
+    () => (load?.deadhead_origin_lat == null || load?.deadhead_origin_lng == null
+      ? null
+      : {
+          lat:   load.deadhead_origin_lat,
+          lng:   load.deadhead_origin_lng,
+          label: load.deadhead_origin_label ?? "Deadhead origin",
+        }),
+    [load?.deadhead_origin_lat, load?.deadhead_origin_lng, load?.deadhead_origin_label],
+  );
+
+  // The routed figures behind Section 1's strip, the RPM cells under it, and
+  // the per-mile hints in Rate & Cost.
+  const route = useRouteSummary(routePins, originPin);
+  const kpis  = toRouteKpis(route);
 
   if (loading) {
     return <Centered>Loading load…</Centered>;
@@ -202,6 +223,16 @@ export default function LoadEdit() {
     await apiUpdateLoad(load.id, patch);
     await refresh();
   };
+  // Section 1's deadhead origin. Three columns; the server stamps the
+  // provenance and re-routes, and refresh() brings back what it recorded —
+  // including the label, so the hint always describes the point the figure
+  // was actually measured from.
+  const saveOrigin = async (origin: DeadheadOrigin | null) =>
+    saveLoad({
+      deadheadOriginLat:   origin ? origin.lat   : null,
+      deadheadOriginLng:   origin ? origin.lng   : null,
+      deadheadOriginLabel: origin ? origin.label : null,
+    });
   const saveStop = async (stop: LoadStopItem | null, patch: Record<string, unknown>) => {
     if (!stop) throw new Error("This load has no such stop yet — create it from the Add page.");
     await apiUpdateLoadStop(load.id, stop.id, patch);
@@ -242,6 +273,10 @@ export default function LoadEdit() {
             ...(deliveryPin ? [{ ...deliveryPin, kind: "delivery" as const }] : []),
           ]}
           truck={truckPin}
+          deadheadOriginLabel={load.deadhead_origin_label}
+          deadheadOriginSource={load.deadhead_origin_source}
+          deadheadOriginAt={load.deadhead_origin_at}
+          onDeadheadOriginChange={saveOrigin}
           weather={[
             { label: "Pickup",   kind: "pickup",   data: pickupWeather   },
             { label: "Delivery", kind: "delivery", data: deliveryWeather },

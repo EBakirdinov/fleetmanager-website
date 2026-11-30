@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { apiRoute, apiGetFleetLocations, type RouteSummary } from "../../lib/api";
+import {
+  apiRoute, apiGetFleetLocations,
+  type RouteSummary, type DeadheadOriginSource,
+} from "../../lib/api";
 import type { LoadMapPin } from "./LoadMap";
 
 /**
@@ -125,6 +128,67 @@ function share(leg: number | null, total: number): string | null {
   return `${Math.round((leg / total) * 100)}% of total`;
 }
 
+// ─── Deadhead origin ─────────────────────────────────────────────────────────
+
+/**
+ * How each origin reads in the Deadhead cell — named, and unnamed.
+ *
+ * The second form exists because a point can arrive without a place: an ELD
+ * that reports coordinates and no address string leaves us routing from
+ * somewhere real that we cannot name, and "from  (truck position)" is worse
+ * than saying only what we know.
+ */
+const ORIGIN_WORDING: Record<DeadheadOriginSource, { named: string; bare: string }> = {
+  previous_load: { named: "prev. delivery",   bare: "from the previous delivery" },
+  truck:         { named: "truck position",   bare: "from the truck's position" },
+  manual:        { named: "set by dispatcher", bare: "from the origin set on this load" },
+};
+
+/**
+ * The Deadhead cell's second line: the leg's share, and where it was measured
+ * from.
+ *
+ * "8% of total · from Laredo, TX (prev. delivery Sep 9)". The share alone was
+ * the whole hint until a load carried its own origin — and the share was never
+ * the question being asked. "Is this figure measured from somewhere the truck
+ * plausibly was on the day this load ran" is, and it is unanswerable unless
+ * the cell says where and when.
+ */
+export function deadheadOriginHint(
+  share:  string | null,
+  label:  string | null,
+  source: DeadheadOriginSource | null,
+  at:     string | null,
+): string | null {
+  const parts: string[] = [];
+  if (share) parts.push(share);
+
+  if (source && label) {
+    const when = at ? ` ${shortDate(at)}` : "";
+    parts.push(`from ${label} (${ORIGIN_WORDING[source].named}${when})`);
+  } else if (source) {
+    parts.push(ORIGIN_WORDING[source].bare);
+  }
+
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/**
+ * "Sep 9" from an ISO stamp, read off the date part rather than through the
+ * Date constructor.
+ *
+ * A previous-delivery origin is dated midnight UTC, because it comes from a
+ * DATE column. Handing that to `new Date()` in a browser west of UTC renders
+ * the day before — so the day a load delivered would read as the day before it
+ * delivered, for every user in North America.
+ */
+function shortDate(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return "";
+
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
 // ─── Fetching ────────────────────────────────────────────────────────────────
 
 /**
@@ -139,8 +203,13 @@ function share(leg: number | null, total: number): string | null {
  * ones that happen to be geocoded would answer with a shorter trip than the
  * load is taking and show it as though it were the real figure — so a stop
  * still waiting on its address keeps the strip empty, and the hint under the
- * cells says which. A truck adds the deadhead leg, which is the only way
- * Deadhead and ETA to Pickup can be filled in at all.
+ * cells says which.
+ *
+ * The second argument is the deadhead origin, and it is the only way Deadhead
+ * and ETA to Pickup can be filled in at all. On the control page that is the
+ * point recorded on the load, not the truck's position now: the parameter is
+ * still named `truck` because that is the key POST /api/route takes, and the
+ * API deploys separately from this.
  *
  * Returns null while there is nothing to show, including when the map
  * integration is off: apiRoute answers 404 there and the hook stays quiet
@@ -189,12 +258,16 @@ export function useRouteSummary(
 
 /**
  * Where the assigned driver's truck is right now, from the fleet location
- * cache — the pin Section 1 draws for the truck and the origin of the
- * deadhead leg.
+ * cache — the pin Section 1 draws for the truck.
  *
- * Matched on truck number where we have one, falling back to driver name:
- * the Add page knows the truck from the assignment suggestion, while the
- * control page only knows who is driving.
+ * No longer the deadhead origin on the control page. That is recorded on the
+ * load, because "where is this truck now" is the wrong question to ask of a
+ * load that ran three weeks ago. Here it answers the question it is actually
+ * good for: where to draw the tractor on the map.
+ *
+ * Matched on truck number where we have one, falling back to driver name. The
+ * number is the better key — it is what the fleet cache is keyed on, while a
+ * name match turns on the ELD and the local roster spelling it the same way.
  *
  * Silent on failure. Locations come from the ELD integration, so a fleet
  * without one simply has no truck pin, which is not an error state.

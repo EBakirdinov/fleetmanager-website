@@ -1,11 +1,20 @@
-import type { ElementType, ReactNode } from "react";
+import { useState, type ElementType, type ReactNode } from "react";
 import {
   Cloud, CloudSun, CloudRain, CloudSnow, CloudLightning, CloudFog, Sun,
 } from "lucide-react";
 import LoadMap, { type LoadMapPin, type LoadMapStop } from "./LoadMap";
-import { ESTIMATED_NOTE } from "./routeSummary";
+import AddressAutocomplete from "./AddressAutocomplete";
+import { ESTIMATED_NOTE, deadheadOriginHint } from "./routeSummary";
+import { apiGeocode, type DeadheadOriginSource } from "../../lib/api";
 import { SectionNum, captionCls } from "../../lib/cells";
-import { ScrollArea } from "../../lib/ui";
+import { ScrollArea, Btn } from "../../lib/ui";
+
+/** What the origin editor hands back, or null when the dispatcher clears it. */
+export interface DeadheadOrigin {
+  lat:   number;
+  lng:   number;
+  label: string;
+}
 
 /**
  * Section 1 (Basic Info) on Load Add / Edit pages.
@@ -25,9 +34,13 @@ import { ScrollArea } from "../../lib/ui";
  *     detail (precipitation, wind, humidity) that only those hours have;
  *   • the outlook — a horizontal strip of days, one cell per weekday.
  *
- * Blur/dim rules (per spec):
- *   Deadhead     — dim if no truck OR no pickup pin
+ * Blur/dim rules:
+ *   Deadhead     — dim until the load has a recorded origin AND a pickup pin
  *   Loaded miles — dim if no pickup OR no delivery pin
+ *
+ * The deadhead used to dim on "no truck", because it was measured from the
+ * truck's live position. It is measured from an origin recorded on the load
+ * now, so the truck pin drives only the map.
  *
  * Stops and their forecasts arrive as matched lists rather than a named
  * pickup and delivery: a load may have several of each, and the map letters
@@ -65,6 +78,24 @@ export interface BasicInfoSectionProps {
   totalDuration?: string | null;
   etaToPickup?:   string | null;
   etaToDelivery?: string | null;
+
+  /**
+   * Where the deadhead was measured from, as recorded on the load. The strip
+   * names it under the figure, and dims the cell entirely when there is none
+   * — a load whose origin was never recorded has no deadhead anybody can
+   * account for, and showing the old figure under a caveat would just put the
+   * misleading number back on screen with an excuse attached.
+   */
+  deadheadOriginLabel?:  string | null;
+  deadheadOriginSource?: DeadheadOriginSource | null;
+  deadheadOriginAt?:     string | null;
+
+  /**
+   * Supplied by the control page only. Its presence is what puts the origin
+   * editor under the strip — the Add page renders the same component against
+   * a load that does not exist yet, and has nothing to PATCH.
+   */
+  onDeadheadOriginChange?: (origin: DeadheadOrigin | null) => void | Promise<unknown>;
 
   /**
    * Second lines under the figures: each leg's share of the trip, and the
@@ -131,15 +162,27 @@ export default function BasicInfoSection(props: BasicInfoSectionProps) {
   const stops   = props.stops   ?? [];
   const weather = props.weather ?? [];
 
-  const hasTruck    = !!props.truck;
   const hasPickup   = stops.some(s => s.kind === "pickup");
   const hasDelivery = stops.some(s => s.kind === "delivery");
   const awaiting    = props.stopsAwaitingAddress ?? 0;
   const source      = props.source ?? null;
   const est         = source === "estimated";
 
-  const emptyDim  = !hasTruck  || !hasPickup;
+  const hasOrigin = !!props.deadheadOriginSource;
+  const emptyDim  = !hasOrigin || !hasPickup;
   const loadedDim = !hasPickup || !hasDelivery || awaiting > 0;
+
+  // Name what is missing, as the loaded hint does. A load with its pickup
+  // pinned and no origin needs a place typed into the field below the strip,
+  // which is a different instruction from one still missing an address.
+  const emptyHint = emptyDim
+    ? (hasPickup ? "No deadhead origin recorded" : "Origin & pickup required")
+    : deadheadOriginHint(
+        props.emptyShare           ?? null,
+        props.deadheadOriginLabel  ?? null,
+        props.deadheadOriginSource ?? null,
+        props.deadheadOriginAt     ?? null,
+      );
 
   // Name what is actually missing. "Pickup & delivery required" on a load that
   // has both, and is only short the address of the call between them, sends
@@ -225,13 +268,21 @@ export default function BasicInfoSection(props: BasicInfoSectionProps) {
       <div className="relative">
         <div className="bg-card border border-border rounded-lg overflow-hidden">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 -ml-px -mt-px">
-            <Kpi dot="#3b82f6" label="Deadhead"        value={props.emptyMiles}    dim={emptyDim}  hint={emptyDim  ? "Truck & pickup required" : props.emptyShare} />
+            <Kpi dot="#3b82f6" label="Deadhead"        value={props.emptyMiles}    dim={emptyDim}  hint={emptyHint} />
             <Kpi dot="#10b981" label="Loaded Miles"    value={props.loadedMiles}   dim={loadedDim} hint={loadedDim ? loadedHint : props.loadedShare} />
             <Kpi dot="#a855f7" label="Total Miles"     value={props.totalMiles} />
             <Kpi dot="#f59e0b" label="Total Duration"  value={props.totalDuration} />
             <Kpi dot="#0ea5e9" label="ETA to Pickup"   value={props.etaToPickup}   hint={props.etaPickupAt} />
             <Kpi dot="#ef4444" label="ETA to Delivery" value={props.etaToDelivery} hint={props.etaDeliveryAt} />
           </div>
+
+          {props.onDeadheadOriginChange && (
+            <DeadheadOriginRow
+              label={props.deadheadOriginLabel ?? null}
+              source={props.deadheadOriginSource ?? null}
+              onChange={props.onDeadheadOriginChange}
+            />
+          )}
         </div>
 
         {/* Where these six numbers came from, pinned to the card's top rule.
@@ -472,6 +523,107 @@ function Kpi({ dot, label, value, dim, hint }: {
         {value ?? "—"}
       </div>
       {hint && <div className="text-[length:var(--cell-hint-fs)] font-mono text-muted-foreground/70 mt-0.5">{hint}</div>}
+    </div>
+  );
+}
+
+/**
+ * Where the deadhead is measured from — the one routed figure a dispatcher
+ * sets by hand.
+ *
+ * It has to be editable because the position behind it is not recoverable
+ * after the fact. The ELD publishes no arrival or departure events and the
+ * location cache keeps fifteen minutes with no history, so a load entered
+ * weeks after it ran can only be *told* where its truck set out from. The
+ * client asked for exactly this, in these words: "if he has no load assigned,
+ * can we enter zip code for deadhead?"
+ *
+ * A zip is enough. The typed string goes through /api/geocode — the same
+ * lookup every address field on this page uses — and the city and state it
+ * returns become the label the strip prints, so a bare "78040" reads back as
+ * "Laredo, TX" rather than as the street address Google resolved it to.
+ *
+ * Committed on an explicit Set rather than on blur. AddressAutocomplete
+ * reports a picked prediction, not a blur, and a figure the load is reported
+ * on should not change because somebody tabbed through the field.
+ */
+function DeadheadOriginRow({ label, source, onChange }: {
+  label:    string | null;
+  source:   DeadheadOriginSource | null;
+  onChange: (origin: DeadheadOrigin | null) => void | Promise<unknown>;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err,  setErr]  = useState<string | null>(null);
+
+  const commit = async () => {
+    const q = text.trim();
+    if (q === "" || busy) return;
+
+    setBusy(true);
+    setErr(null);
+    try {
+      const hit = await apiGeocode(q);
+      if (!hit) {
+        // 404 from the backend: no result, or no map integration connected.
+        // Both are "we cannot place this", and neither is worth an exception.
+        setErr("Couldn't find that place");
+        return;
+      }
+      // "Laredo, TX" where the provider broke the address down, else whatever
+      // it formatted. Never the raw typed string — a zip is not a label.
+      const city = [hit.city, hit.state].filter(Boolean).join(", ");
+      await onChange({ lat: hit.lat, lng: hit.lng, label: city || hit.formatted });
+      setText("");
+    } catch {
+      setErr("Couldn't save that origin");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clear = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await onChange(null);
+    } catch {
+      setErr("Couldn't clear the origin");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="border-t border-border px-3 py-2 flex flex-wrap items-end gap-x-3 gap-y-2">
+      <div className="min-w-0 flex-1 basis-64">
+        <AddressAutocomplete
+          label="Deadhead measured from"
+          value={text}
+          onChange={setText}
+          onSelect={() => { /* picking only fills the box; Set commits it */ }}
+          bare
+        />
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Btn variant="outline" onClick={commit} disabled={busy || text.trim() === ""}>
+          {busy ? "Saving…" : "Set"}
+        </Btn>
+        {label && (
+          <Btn variant="ghost" onClick={clear} disabled={busy}>Clear</Btn>
+        )}
+      </div>
+
+      {/* What it is measured from today, so the field has something to
+          replace rather than reading as an empty box with no context. */}
+      <div className={`${captionCls} basis-full sm:basis-auto`}>
+        {err
+          ? <span className="text-red-500">{err}</span>
+          : label
+            ? <>Currently {label}{source === "manual" ? " (set by hand)" : ""}</>
+            : "No origin recorded — enter a zip or a place"}
+      </div>
     </div>
   );
 }

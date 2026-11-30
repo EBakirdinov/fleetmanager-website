@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CircleDollarSign, PiggyBank, Plus, Trash2, Pencil, CheckCircle, Paperclip,
-  RotateCcw,
+  RotateCcw, Wallet,
 } from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, ActionsMenu, SlideDrawer, Modal,
@@ -19,14 +19,15 @@ import { useRefData } from "../lib/data";
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import DocumentTiles, { type StagedDocument } from "../components/DocumentTiles";
+import RecurringBills from "../components/expenses/RecurringBills";
 import { formatDate } from "../lib/validators";
 import {
-  categoryLabel, categoryColor, categoryIcon, paymentLabel,
+  categoryLabel, categoryColor, categoryIcon, paymentLabel, payTypeLabel,
   reviewLabel, reviewColor, sourceLabel, money, num, unitSavings, monthRange,
   unitLabels, unitKey,
 } from "../lib/expenses";
 
-type Tab = "ledger" | "by_unit" | "vendors";
+type Tab = "ledger" | "driver_pay" | "by_unit" | "vendors" | "recurring";
 
 const PAGE_SIZE = 25;
 
@@ -50,6 +51,30 @@ const MANUAL_SOURCE = "__manual";
 const KPI_CATEGORIES = ["fuel", "maintenance", "tolls", "permits_fees"];
 
 /**
+ * Payroll's category in the ledger.
+ *
+ * Driver pay is a block of expenses rather than a table of its own, which is
+ * what lets the Driver Pay tab read separately while Total Expenses goes on
+ * counting it. The two halves of that are in `listFilters` below: this tab
+ * asks for only this category, the ledger tab asks for everything but it, and
+ * the summary request is left alone by both.
+ *
+ * Which kind of payment a row is lives in `subcategory` — see payTypeLabel.
+ */
+const DRIVER_PAY = "driver_pay";
+
+/**
+ * The permission the tab answers to.
+ *
+ * Settlements, not expenses: RolePresets gives a Dispatcher the ledger and no
+ * settlements access at all, which is a deliberate decision about who sees
+ * what the fleet pays its drivers. The API enforces it — a caller without
+ * this holds gets no driver_pay rows from any read route — and hiding the tab
+ * here just stops us offering a door that opens onto nothing.
+ */
+const DRIVER_PAY_PERMISSION = "settlements.view";
+
+/**
  * What the ledger's three document kinds are called. The set itself is the
  * API's, served in RefData — these are only the names, the same division of
  * labour DocumentsSection makes for a load's paperwork.
@@ -70,6 +95,9 @@ const DOC_FALLBACK_TYPES = ["receipt", "invoice", "other"];
 
 export default function Expenses() {
   const { data: ref } = useRefData();
+  const { user } = useAuth();
+
+  const canSeeDriverPay = can(user, DRIVER_PAY_PERMISSION);
 
   const [tab, setTab] = useState<Tab>("ledger");
 
@@ -139,6 +167,29 @@ export default function Expenses() {
     search:         search || undefined,
   }), [dateFrom, dateTo, category, paymentMethod, reviewStatus, source, unit, search]);
 
+  /**
+   * The filters for the *list* request, which are not the page's filters.
+   *
+   * Only the two ledger-shaped tabs narrow by category, and they narrow in
+   * opposite directions: Driver pay wants nothing else, the Expense ledger
+   * wants everything else so payroll is not listed twice. By unit deliberately
+   * keeps the whole ledger — a payment to a driver is a cost of the truck he
+   * drives, and leaving it out would understate every unit.
+   *
+   * `filters` itself is what goes to /summary and /vendors, untouched, which
+   * is what keeps Total Expenses a figure for everything the fleet spent.
+   */
+  const listFilters: ExpenseFilters = useMemo(() => {
+    if (tab === "driver_pay") return { ...filters, category: [DRIVER_PAY] };
+    if (tab === "ledger")     return { ...filters, exclude_category: [DRIVER_PAY] };
+
+    return filters;
+  }, [filters, tab]);
+
+  // Changing tabs changes how many rows there are, so page 3 of the ledger is
+  // not page 3 of anything else. Same arrangement as EmployeeRetention.
+  useEffect(() => { setPage(1); }, [tab]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -147,7 +198,7 @@ export default function Expenses() {
       // the page — a headline figure that changed when you paged forward
       // would be worse than having none at all.
       const [pageData, summaryData, truckList, trailerList] = await Promise.all([
-        apiListExpenses({ ...filters, page, count: PAGE_SIZE }),
+        apiListExpenses({ ...listFilters, page, count: PAGE_SIZE }),
         apiExpenseSummary(filters),
         // Unfiltered on purpose: the Unit filter has to go on offering every
         // unit, including the one whose rows the current filters exclude.
@@ -165,7 +216,7 @@ export default function Expenses() {
     } finally {
       setLoading(false);
     }
-  }, [filters, page]);
+  }, [filters, listFilters, page]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -185,6 +236,13 @@ export default function Expenses() {
       .catch(() => { if (!cancelled) setVendors([]); });
     return () => { cancelled = true; };
   }, [tab, filters]);
+
+  /**
+   * Recurring bills is a forecast, not a slice of the ledger: it brings its
+   * own tiles, its own toolbar and its own unpaginated fetch, so the page's
+   * are suppressed rather than made to mean something else.
+   */
+  const isRecurring = tab === "recurring";
 
   function showToast(ok: boolean, msg: string) {
     setToast({ ok, msg });
@@ -290,7 +348,13 @@ export default function Expenses() {
     <div className="flex flex-col gap-4">
       {/* ─── KPI row ─────────────────────────────────────────────── */}
       {/* Wraps rather than squeezing, as the six-tile rows on Drivers and
-          Workers do: six figures at this size do not fit a narrow window. */}
+          Workers do: six figures at this size do not fit a narrow window.
+
+          Hidden on Recurring bills, which brings its own three tiles: what
+          the fleet has *spent* and what it is *committed to* are different
+          questions, and stacking both rows would ask the reader to work out
+          which is which. */}
+      {!isRecurring && (
       <div className="flex gap-3 flex-wrap">
         <KpiCard
           label="Total Expenses"
@@ -321,6 +385,28 @@ export default function Expenses() {
             />
           );
         })}
+        {/* Switches tabs rather than narrowing the ledger, because payroll
+            has a tab of its own and the ledger tab does not list it. Hidden
+            outright without the permission: a "Driver Pay $0.00" tile would
+            read as "the fleet pays nobody" rather than "not your business". */}
+        {canSeeDriverPay && (() => {
+          const row   = summary?.by_category?.[DRIVER_PAY];
+          const value = row ? money(row.amount) : null;
+
+          return (
+            <KpiCard
+              label={categoryLabel(DRIVER_PAY)}
+              value={amountsHidden ? "—" : (value ?? "$0.00")}
+              sub={row
+                ? `${row.count} payment${row.count === 1 ? "" : "s"}`
+                : "No payments"}
+              icon={Wallet}
+              accent={categoryColor(DRIVER_PAY)}
+              active={tab === "driver_pay"}
+              onClick={() => { setTab("driver_pay"); setCategory(""); }}
+            />
+          );
+        })()}
         {/* Not a filter, unlike its neighbours: "savings" is a column on the
             rows rather than a category of them, so there is nothing to narrow
             the ledger to. No onClick, so the tile is inert. */}
@@ -334,13 +420,19 @@ export default function Expenses() {
           accent="#10b981"
         />
       </div>
+      )}
 
       {/* ─── Tabs ────────────────────────────────────────────────── */}
       <div className="flex items-center gap-1 border-b border-border">
         {([
           ["ledger",  "Expense ledger"],
+          // Payroll, for the roles allowed to see it. Filtered out rather
+          // than greyed like the two unbuilt tabs below: this one exists, it
+          // is simply not this caller's.
+          ...(canSeeDriverPay ? [["driver_pay", "Driver pay"]] : []),
           ["by_unit", "By unit"],
           ["vendors", "Vendors"],
+          ["recurring", "Recurring bills"],
         ] as [Tab, string][]).map(([key, label]) => (
           <button
             key={key}
@@ -368,6 +460,10 @@ export default function Expenses() {
       </div>
 
       {/* ─── Filter bar ──────────────────────────────────────────── */}
+      {/* The ledger's filters — a date range over when money was spent, a
+          source, a review status — have no meaning for a forecast. The
+          Recurring bills tab carries its own toolbar instead. */}
+      {!isRecurring && (
       <div className="bg-card border border-border rounded-md px-4 py-3 flex flex-wrap items-end gap-3">
         <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); setPage(1); }} />
         <FilterSelect
@@ -411,6 +507,7 @@ export default function Expenses() {
           <RotateCcw size={11} className="inline mr-1" />Reset
         </Btn>
       </div>
+      )}
 
       {toast && (
         <div className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-mono ${
@@ -423,18 +520,28 @@ export default function Expenses() {
       )}
 
       {/* ─── Content ─────────────────────────────────────────────── */}
+      {/* Recurring bills owns its whole card — header, toolbar, table and
+          the note about what Record payment does — so it replaces this one
+          rather than being dropped inside it. */}
+      {isRecurring ? (
+        <RecurringBills trucks={trucks} trailers={trailers} onToast={showToast} />
+      ) : (
       <div className="bg-card border border-border rounded-md overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-foreground">
-              {tab === "ledger" ? "Expenses" : tab === "by_unit" ? "By unit" : "Vendors"}
+              {tab === "ledger" ? "Expenses"
+                : tab === "driver_pay" ? "Driver pay"
+                : tab === "by_unit" ? "By unit" : "Vendors"}
             </span>
             <span className="text-xs font-mono text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-              {tab === "ledger" ? total : tab === "vendors" ? vendors.length : byUnit(items).length}
+              {tab === "ledger" || tab === "driver_pay" ? total
+                : tab === "vendors" ? vendors.length : byUnit(items).length}
             </span>
           </div>
           <Btn variant="primary" onClick={() => setAdding(true)}>
-            <Plus size={11} className="inline mr-1" />Add Expense
+            <Plus size={11} className="inline mr-1" />
+            {tab === "driver_pay" ? "Add Payment" : "Add Expense"}
           </Btn>
         </div>
 
@@ -453,17 +560,24 @@ export default function Expenses() {
             onVerify={handleVerify}
             onDelete={handleDelete}
           />
+        ) : tab === "driver_pay" ? (
+          <DriverPayTable
+            items={items}
+            onOpen={setSelected}
+            onVerify={handleVerify}
+            onDelete={handleDelete}
+          />
         ) : tab === "by_unit" ? (
           <ByUnitTable rows={byUnit(items)} />
         ) : (
           <VendorsTable rows={vendors} />
         )}
 
-        {tab === "ledger" && !loading && !error && (
+        {(tab === "ledger" || tab === "driver_pay") && !loading && !error && (
           <div className="flex items-center justify-between px-4 py-2.5 border-t border-border">
             <span className="text-xs font-mono text-muted-foreground">
               {total === 0
-                ? "No expenses in this range"
+                ? tab === "driver_pay" ? "No payments in this range" : "No expenses in this range"
                 : `Showing ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} of ${total}`}
             </span>
             <div className="flex items-center gap-2">
@@ -474,6 +588,7 @@ export default function Expenses() {
           </div>
         )}
       </div>
+      )}
 
       {selected && (
         <ExpenseDrawer
@@ -491,10 +606,18 @@ export default function Expenses() {
         <AddExpenseModal
           categories={ref?.expenseCategories ?? []}
           paymentMethods={ref?.expensePaymentMethods ?? []}
+          payTypes={ref?.driverPaymentTypes ?? []}
+          // Opened from the Driver pay tab, it opens as a payment: the whole
+          // point of that tab is not having to find the category first.
+          initialCategory={tab === "driver_pay" ? DRIVER_PAY : undefined}
           trucks={trucks}
           trailers={trailers}
           onClose={() => setAdding(false)}
-          onSaved={async () => { setAdding(false); await loadData(); showToast(true, "Expense added."); }}
+          onSaved={async () => {
+            setAdding(false);
+            await loadData();
+            showToast(true, tab === "driver_pay" ? "Payment added." : "Expense added.");
+          }}
           onError={(msg) => showToast(false, msg)}
         />
       )}
@@ -635,6 +758,127 @@ function LedgerTable({ items, integrationName, onOpen, onVerify, onDelete }: {
             <tr>
               <td colSpan={headers.length} className="px-3 py-10 text-center text-xs font-mono text-muted-foreground">
                 No expenses found
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── Driver pay ──────────────────────────────────────────────────────────────
+
+/**
+ * Payroll, read as payroll.
+ *
+ * The same rows LedgerTable renders — one `expense` each, category driver_pay
+ * — but the columns a settlement is recognised by rather than the ones a fuel
+ * purchase is: who was paid, which truck, what kind of payment, how much.
+ * Vendor, savings, odometer and source all stay out; a payment to a driver
+ * has no vendor and no gallons, and every row here is hand-entered until
+ * settlements exist to post them.
+ *
+ * `Truck` reads the row's own truck, not the driver's current assignment. It
+ * is filled from that assignment when the payment is written and then left
+ * alone — a settlement from March has to go on naming the truck it was earned
+ * in after the driver moves to another one.
+ */
+function DriverPayTable({ items, onOpen, onVerify, onDelete }: {
+  items: ExpenseItem[];
+  onOpen: (e: ExpenseItem) => void;
+  onVerify: (e: ExpenseItem) => void;
+  onDelete: (e: ExpenseItem) => void;
+}) {
+  const headers = ["Date", "Driver", "Truck", "Type", "Description", "Amount", "Method", "Receipt", "Status", ""];
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[980px]">
+        <thead>
+          <tr className="border-b border-border bg-muted/40">
+            {headers.map((h, i) => (
+              <th key={`${h}-${i}`} className="text-left px-3 py-2.5 text-xs font-mono text-muted-foreground tracking-wider whitespace-nowrap">{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((e) => {
+            const amount = money(e.amount, e.currency);
+            const driver = e.driver
+              ? `${e.driver.first_name ?? ""} ${e.driver.last_name ?? ""}`.trim() || `#${e.driver.id}`
+              : null;
+
+            return (
+              <tr
+                key={e.id}
+                onClick={() => onOpen(e)}
+                className="border-b border-border/50 hover:bg-muted/40 transition-colors cursor-pointer"
+              >
+                <td className="px-3 py-2.5 whitespace-nowrap text-xs font-mono text-foreground">
+                  {formatDate(e.occurred_on)}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
+                  {/* A payment with nobody attached is a filing mistake worth
+                      seeing rather than hiding behind a dash. */}
+                  {driver
+                    ? <span className="text-xs font-mono text-foreground">{driver}</span>
+                    : <span className="text-xs font-mono text-amber-400">Unassigned</span>}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap text-xs font-mono text-muted-foreground">
+                  {e.truck?.truck_number ?? "—"}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
+                  <span className="text-xs font-mono text-foreground">{payTypeLabel(e.subcategory)}</span>
+                </td>
+                <td className="px-3 py-2.5">
+                  <div className="text-xs font-mono text-foreground">{e.description ?? "—"}</div>
+                  {e.load && (
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
+                      Load {e.load.reference_number ?? `#${e.load.id}`}
+                    </div>
+                  )}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap text-xs font-mono font-semibold text-foreground">
+                  {/* Absent, not zero — same as the ledger. */}
+                  {amount ?? <span className="text-muted-foreground/50">—</span>}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap text-xs font-mono text-foreground">
+                  {paymentLabel(e.payment_method)}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
+                  {e.documents?.length
+                    ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                        <Paperclip size={12} />
+                        {e.documents.length > 1 && (
+                          <span className="text-[11px] font-mono">{e.documents.length}</span>
+                        )}
+                      </span>
+                    )
+                    : <span className="text-[11px] text-muted-foreground/40">—</span>}
+                </td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
+                  <StatusPill label={reviewLabel(e.review_status)} color={reviewColor(e.review_status)} />
+                </td>
+                <td className="px-3 py-2.5" onClick={(ev) => ev.stopPropagation()}>
+                  <ActionsMenu
+                    items={[
+                      { label: "Edit", onClick: () => onOpen(e), icon: Pencil },
+                      ...(e.review_status === "verified"
+                        ? []
+                        : [{ label: "Mark verified", onClick: () => onVerify(e), icon: CheckCircle }]),
+                      { label: "Delete", onClick: () => onDelete(e), icon: Trash2, variant: "danger" as const },
+                    ]}
+                  />
+                </td>
+              </tr>
+            );
+          })}
+          {items.length === 0 && (
+            <tr>
+              <td colSpan={headers.length} className="px-3 py-10 text-center text-xs font-mono text-muted-foreground">
+                No driver payments found
               </td>
             </tr>
           )}
@@ -803,7 +1047,12 @@ function ExpenseDrawer({ expense, integrationName, onClose, onSaved, onRefresh, 
           <DrawerField label="Amount" value={money(expense.amount, expense.currency) ?? "Hidden"} readOnly mono />
         </DrawerFieldRow>
         <DrawerFieldRow cols={2}>
-          <DrawerField label="Vendor"  value={expense.vendor_name ?? "—"} readOnly />
+          {/* Payroll has a payee, not a vendor, and the kind of payment is
+              what the Vendor cell would otherwise hold nothing but a dash in
+              place of. Same column, different question. */}
+          {expense.category === DRIVER_PAY
+            ? <DrawerField label="Pay type" value={payTypeLabel(expense.subcategory)} readOnly />
+            : <DrawerField label="Vendor"   value={expense.vendor_name ?? "—"} readOnly />}
           <DrawerField label="Method"  value={paymentLabel(expense.payment_method)} readOnly />
         </DrawerFieldRow>
         <DrawerFieldRow cols={2}>
@@ -908,9 +1157,13 @@ function ExpenseDrawer({ expense, integrationName, onClose, onSaved, onRefresh, 
 
 // ─── Add ─────────────────────────────────────────────────────────────────────
 
-function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose, onSaved, onError }: {
+function AddExpenseModal({ categories, paymentMethods, payTypes, initialCategory, trucks, trailers, onClose, onSaved, onError }: {
   categories: string[];
   paymentMethods: string[];
+  /** Kinds of driver payment, for the pay-type select. RefData's own set. */
+  payTypes: string[];
+  /** Which category to open on. The Driver pay tab opens on driver_pay. */
+  initialCategory?: string;
   trucks: TruckItem[];
   trailers: TrailerItem[];
   onClose: () => void;
@@ -927,7 +1180,8 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
   const documentTypes = ref?.expenseDocumentTypes ?? DOC_FALLBACK_TYPES;
   const canAttach = can(user, "expenses.upload_receipt");
 
-  const [category,    setCategory]    = useState("fuel");
+  const [category,    setCategory]    = useState(initialCategory ?? "fuel");
+  const [payType,     setPayType]     = useState("settlement");
   const [description, setDescription] = useState("");
   const [amount,      setAmount]      = useState("");
   const [date,        setDate]        = useState(today);
@@ -953,7 +1207,37 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
     return () => { cancelled = true; };
   }, []);
 
-  const valid = category !== "" && amount.trim() !== "" && !Number.isNaN(Number(amount)) && date !== "";
+  /**
+   * Driver pay is the same form asking a different set of questions.
+   *
+   * A payment has a payee rather than a vendor, no odometer reading and no
+   * trailer, and it does have a kind — so those three fields come out and the
+   * pay type goes in. Driver stops being optional: a payment nobody received
+   * is not a record of anything, and it is the column the whole tab reads by.
+   */
+  const isDriverPay = category === DRIVER_PAY;
+
+  const valid = category !== ""
+    && amount.trim() !== ""
+    && !Number.isNaN(Number(amount))
+    && date !== ""
+    && (!isDriverPay || driverId !== "");
+
+  /**
+   * The truck the chosen driver is in.
+   *
+   * Shown as the Truck select's default so the common case needs no second
+   * choice. The API fills the same value in when the field is left empty, so
+   * this is a convenience rather than the rule — and it is only ever a
+   * default: once stored the column is a snapshot, which is what keeps an
+   * old payment naming the truck it was earned in.
+   */
+  const driverTruckId = useMemo(() => {
+    const driver = drivers.find((d) => String(d.id) === driverId);
+    return driver?.assigned_truck ? String(driver.assigned_truck.id) : "";
+  }, [drivers, driverId]);
+
+  const effectiveTruckId = isDriverPay && truckId === "" ? driverTruckId : truckId;
 
   async function save() {
     if (!valid) return;
@@ -961,16 +1245,19 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
     try {
       const created = await apiCreateExpense({
         category,
+        // Payroll keeps its kind here; every other category leaves the column
+        // to the provider's own wording, which a hand-entered row has none of.
+        subcategory: isDriverPay ? payType : null,
         description: description || null,
         amount: Number(amount),
         // The API takes a datetime; a hand-entered expense is dated, not timed.
         occurredAt: `${date}T12:00:00Z`,
-        vendorName: vendor || null,
+        vendorName: isDriverPay ? null : (vendor || null),
         paymentMethod: method,
-        truck: truckId ? Number(truckId) : null,
-        trailer: trailerId ? Number(trailerId) : null,
+        truck: effectiveTruckId ? Number(effectiveTruckId) : null,
+        trailer: isDriverPay || !trailerId ? null : Number(trailerId),
         driver: driverId ? Number(driverId) : null,
-        odometerMiles: odometer ? Number(odometer) : null,
+        odometerMiles: isDriverPay || !odometer ? null : Number(odometer),
         notes: notes || null,
         reviewStatus: "verified",
       });
@@ -998,14 +1285,16 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
     <Modal
       open
       onClose={onClose}
-      title="Add Expense"
-      subtitle="Record a cost against your fleet."
+      title={isDriverPay ? "Add Driver Payment" : "Add Expense"}
+      subtitle={isDriverPay
+        ? "Record a payment to a driver. It counts towards total operating expenses."
+        : "Record a cost against your fleet."}
       width={620}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Btn variant="outline" onClick={onClose}>Cancel</Btn>
           <Btn variant="primary" onClick={save} disabled={!valid || saving}>
-            {saving ? "Saving…" : "Save Expense"}
+            {saving ? "Saving…" : isDriverPay ? "Save Payment" : "Save Expense"}
           </Btn>
         </div>
       }
@@ -1018,7 +1307,12 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
           <DrawerField label="Date" type="date" value={date} onChange={setDate} required />
         </DrawerFieldRow>
 
-        <DrawerField label="Description" value={description} onChange={setDescription} />
+        <DrawerField
+          label={isDriverPay ? "Payment description" : "Description"}
+          value={description}
+          onChange={setDescription}
+          hint={isDriverPay ? "What the payment was for — e.g. \"Week 48 settlement\"" : undefined}
+        />
 
         <DrawerFieldRow cols={2}>
           <DrawerField label="Amount" type="number" value={amount} onChange={setAmount} required mono />
@@ -1027,36 +1321,67 @@ function AddExpenseModal({ categories, paymentMethods, trucks, trailers, onClose
           </DrawerSelect>
         </DrawerFieldRow>
 
-        <DrawerFieldRow cols={2}>
-          <DrawerField label="Vendor" value={vendor} onChange={setVendor} />
-          <DrawerField label="Odometer (mi)" type="number" value={odometer} onChange={setOdometer} mono />
-        </DrawerFieldRow>
+        {isDriverPay ? (
+          <DrawerFieldRow cols={2}>
+            <DrawerSelect label="Pay type" value={payType} onChange={setPayType} required>
+              {(payTypes.length > 0 ? payTypes : ["settlement", "other"]).map((t) => (
+                <option key={t} value={t}>{payTypeLabel(t)}</option>
+              ))}
+            </DrawerSelect>
+            <DrawerSelect label="Driver" value={driverId} onChange={setDriverId} required>
+              <option value="">Select a driver</option>
+              {drivers.map((d) => (
+                <option key={d.id} value={String(d.id)}>
+                  {`${d.first_name ?? ""} ${d.last_name ?? ""}`.trim() || `#${d.id}`}
+                </option>
+              ))}
+            </DrawerSelect>
+          </DrawerFieldRow>
+        ) : (
+          <DrawerFieldRow cols={2}>
+            <DrawerField label="Vendor" value={vendor} onChange={setVendor} />
+            <DrawerField label="Odometer (mi)" type="number" value={odometer} onChange={setOdometer} mono />
+          </DrawerFieldRow>
+        )}
 
-        {/* Truck and trailer are independent, not a choice between the two: a
-            tyre invoice covering the tractor and the box behind it is one cost
-            against both units, and the API records it that way. */}
-        <DrawerFieldRow cols={3}>
-          <DrawerSelect label="Truck" value={truckId} onChange={setTruckId}>
+        {isDriverPay ? (
+          /* One unit, not three: a payment belongs to the truck the driver
+             earned it in, and a trailer or an odometer reading says nothing
+             about it. Defaulted from the driver above and overridable, for
+             the week somebody was in a spare tractor. */
+          <DrawerSelect label="Truck" value={effectiveTruckId} onChange={setTruckId}>
             <option value="">Unassigned</option>
             {trucks.map((t) => (
               <option key={t.id} value={String(t.id)}>{t.truck_number ?? `#${t.id}`}</option>
             ))}
           </DrawerSelect>
-          <DrawerSelect label="Trailer" value={trailerId} onChange={setTrailerId}>
-            <option value="">Unassigned</option>
-            {trailers.map((t) => (
-              <option key={t.id} value={String(t.id)}>{t.trailer_number ?? `#${t.id}`}</option>
-            ))}
-          </DrawerSelect>
-          <DrawerSelect label="Driver" value={driverId} onChange={setDriverId}>
-            <option value="">Unassigned</option>
-            {drivers.map((d) => (
-              <option key={d.id} value={String(d.id)}>
-                {`${d.first_name ?? ""} ${d.last_name ?? ""}`.trim() || `#${d.id}`}
-              </option>
-            ))}
-          </DrawerSelect>
-        </DrawerFieldRow>
+        ) : (
+          /* Truck and trailer are independent, not a choice between the two: a
+             tyre invoice covering the tractor and the box behind it is one cost
+             against both units, and the API records it that way. */
+          <DrawerFieldRow cols={3}>
+            <DrawerSelect label="Truck" value={truckId} onChange={setTruckId}>
+              <option value="">Unassigned</option>
+              {trucks.map((t) => (
+                <option key={t.id} value={String(t.id)}>{t.truck_number ?? `#${t.id}`}</option>
+              ))}
+            </DrawerSelect>
+            <DrawerSelect label="Trailer" value={trailerId} onChange={setTrailerId}>
+              <option value="">Unassigned</option>
+              {trailers.map((t) => (
+                <option key={t.id} value={String(t.id)}>{t.trailer_number ?? `#${t.id}`}</option>
+              ))}
+            </DrawerSelect>
+            <DrawerSelect label="Driver" value={driverId} onChange={setDriverId}>
+              <option value="">Unassigned</option>
+              {drivers.map((d) => (
+                <option key={d.id} value={String(d.id)}>
+                  {`${d.first_name ?? ""} ${d.last_name ?? ""}`.trim() || `#${d.id}`}
+                </option>
+              ))}
+            </DrawerSelect>
+          </DrawerFieldRow>
+        )}
 
         <DrawerTextarea label="Notes" value={notes} onChange={setNotes} rows={2} />
 

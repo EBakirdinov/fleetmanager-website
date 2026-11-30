@@ -147,6 +147,15 @@ export default function LoadAdd() {
 
   // Assigning a driver puts their truck on the map, which is what turns the
   // strip's Deadhead and ETA-to-Pickup cells from dimmed to answered.
+  //
+  // The truck's live position is the deadhead origin *here*, and only here:
+  // there is no load yet for the server to resolve one against, and for a load
+  // being booked now "where is he currently" is the right answer anyway. It is
+  // previewed, never posted — a POST carrying coordinates reads as the
+  // dispatcher's own answer and would outrank the previous-delivery rule,
+  // which is the better answer for a load entered after the fact. The cell
+  // names which reading it is showing, so a backdated load saving to a
+  // different figure is not a surprise.
   const truckPin = useTruckPin(suggestions.selected?.truck_number);
   const route    = useRouteSummary(routePins, truckPin);
   const kpis     = toRouteKpis(route);
@@ -360,6 +369,7 @@ export default function LoadAdd() {
       <BasicInfoSection
         stops={mapStops}
         truck={truckPin}
+        deadheadOriginSource={truckPin ? "truck" : null}
         weather={weatherCards}
         stopsAwaitingAddress={routePins.filter(p => !p).length}
         {...kpis}

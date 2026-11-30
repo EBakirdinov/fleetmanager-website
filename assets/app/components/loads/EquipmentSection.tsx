@@ -100,7 +100,7 @@ export default function EquipmentSection({
   const trailerTypes = refData?.trailerTypes ?? [];
 
   return (
-    <SectionCard n={sectionNumber} color="#f59e0b" title="Equipment Requirements" collapsible defaultOpen={false} icon={Boxes}>
+    <SectionCard n={sectionNumber} color="#f59e0b" title="Equipment Requirements" collapsible icon={Boxes}>
       <Row cols={3}>
         <SelectCell
           label="Load Type" value={value.loadType} icon={Boxes}

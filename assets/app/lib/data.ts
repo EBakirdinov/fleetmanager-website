@@ -50,6 +50,13 @@ export interface RefData {
   truckEngineTypes: string[];
   loadTypes: string[];
   /**
+   * Where a load is in its lifecycle, from App\Entity\Load::STATUSES. The
+   * labels and colours live in lib/loads.ts; the set is the API's, which
+   * matters more here than for the other enums — Load::TRANSITIONS decides
+   * which moves are legal and the PATCH route refuses the rest.
+   */
+  loadStatuses: string[];
+  /**
    * What kind of paperwork a load attachment is, from
    * App\Entity\LoadDocument::TYPES. The labels are DocumentsSection's —
    * the API has no opinion about them — but the set is the API's.
@@ -80,6 +87,19 @@ export interface RefData {
   expenseCategories: string[];
   expensePaymentMethods: string[];
   expenseReviewStatuses: string[];
+  /**
+   * What kind of driver payment a driver_pay row is, stored in the ledger's
+   * `subcategory`. Distinct from `driverPayTypes` above, which is how a
+   * driver is *paid* and lives on the driver record — one character apart,
+   * two different things.
+   */
+  driverPaymentTypes: string[];
+  /**
+   * How often a recurring commitment comes round —
+   * App\Entity\RecurringExpense::FREQUENCIES. The Recurring bills tab's
+   * Frequency select is built from this; lib/expenses.ts only labels it.
+   */
+  expenseFrequencies: string[];
   /**
    * What kind of paperwork an attachment is, on either side of the
    * shop/ledger split — App\Entity\ExpenseDocument::TYPES and

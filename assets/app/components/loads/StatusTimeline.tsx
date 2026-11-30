@@ -23,7 +23,7 @@ import { LOAD_STATUS_LABEL } from "../../lib/loads";
  * `cancelled` is deliberately absent: it ends the journey rather than sitting
  * on it, and is called out separately below.
  */
-const STAGES = ["pending", "assigned", "in_transit", "delivered"] as const;
+const STAGES = ["booked", "active", "delivered", "completed"] as const;
 
 export default function StatusTimeline({ status }: { status?: string | null }) {
   const cancelled = status === "cancelled";

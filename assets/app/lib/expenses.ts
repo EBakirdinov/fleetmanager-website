@@ -1,7 +1,9 @@
 import type { ElementType } from "react";
 import {
   Fuel, Wrench, Receipt, FileBadge, ShieldCheck, BedDouble, UtensilsCrossed,
-  Scale, PackageOpen, CircleParking, CircleDollarSign,
+  Scale, PackageOpen, CircleParking, CircleDollarSign, Wallet,
+  Users, Truck, Container, Smartphone, Satellite, MonitorSmartphone,
+  Building2, Landmark,
 } from "lucide-react";
 
 /**
@@ -33,6 +35,17 @@ const CATEGORY_LABEL: Record<string, string> = {
   scale: "Scale",
   lumper: "Lumper",
   parking: "Parking",
+  driver_pay: "Driver Pay",
+  // Overhead. These arrive as recurring commitments more often than as
+  // receipts, but they are ordinary ledger rows once paid.
+  office_payroll: "Dispatch & Office Payroll",
+  truck_payment: "Truck Payments",
+  trailer_payment: "Trailer Payments",
+  phone_internet: "Phone & Internet",
+  eld_gps: "ELD, GPS & Cameras",
+  software: "Software & Subscriptions",
+  office_rent: "Office & Rent",
+  bank_fees: "Factoring & Bank Fees",
   other: "Other",
 };
 
@@ -47,6 +60,15 @@ const CATEGORY_COLOR: Record<string, string> = {
   scale: "#06b6d4",
   lumper: "#84cc16",
   parking: "#6366f1",
+  driver_pay: "#14b8a6",
+  office_payroll: "#0ea5e9",
+  truck_payment: "#a855f7",
+  trailer_payment: "#d946ef",
+  phone_internet: "#22c55e",
+  eld_gps: "#0891b2",
+  software: "#64748b",
+  office_rent: "#eab308",
+  bank_fees: "#f43f5e",
   other: "#6b7e96",
 };
 
@@ -61,6 +83,15 @@ const CATEGORY_ICON: Record<string, ElementType> = {
   scale: Scale,
   lumper: PackageOpen,
   parking: CircleParking,
+  driver_pay: Wallet,
+  office_payroll: Users,
+  truck_payment: Truck,
+  trailer_payment: Container,
+  phone_internet: Smartphone,
+  eld_gps: Satellite,
+  software: MonitorSmartphone,
+  office_rent: Building2,
+  bank_fees: Landmark,
   other: CircleDollarSign,
 };
 
@@ -94,6 +125,28 @@ const PAYMENT_LABEL: Record<string, string> = {
 export function paymentLabel(key?: string): string {
   if (!key) return "—";
   return PAYMENT_LABEL[key] ?? humanise(key);
+}
+
+/**
+ * What kind of driver payment a driver_pay row is. Lives in the ledger's
+ * `subcategory`, which is free text for every other category — so this is a
+ * lookup like the rest, not a list the SPA owns. The server sends the valid
+ * set as `driverPaymentTypes`; do not confuse it with `driverPayTypes`, which
+ * is how a driver is paid (Per Mile, Salary, …) and belongs to the driver
+ * record.
+ */
+const PAY_TYPE_LABEL: Record<string, string> = {
+  settlement: "Settlement",
+  advance: "Advance",
+  reimbursement: "Reimbursement",
+  bonus: "Bonus",
+  deduction: "Deduction",
+  other: "Other",
+};
+
+export function payTypeLabel(key?: string | null): string {
+  if (!key) return "—";
+  return PAY_TYPE_LABEL[key] ?? humanise(key);
 }
 
 const REVIEW_LABEL: Record<string, string> = {
@@ -172,6 +225,65 @@ export function dueLabel(key?: string): string {
 
 export function dueColor(key?: string): string {
   return DUE_COLOR[key ?? ""] ?? "#6b7e96";
+}
+
+/**
+ * Recurring commitments — how often a bill comes round, and how late it is.
+ *
+ * Named apart from the dueLabel/dueColor pair above on purpose. Those answer
+ * for a service interval and have an `overdue`/`never_serviced` vocabulary a
+ * bill does not share; passing one set's value to the other function would
+ * silently humanise instead of failing, so the names make the mix-up hard to
+ * write in the first place.
+ */
+
+const FREQUENCY_LABEL: Record<string, string> = {
+  weekly: "Weekly",
+  biweekly: "Every 2 weeks",
+  monthly: "Monthly",
+  quarterly: "Quarterly",
+  annually: "Annually",
+};
+
+/** How many times a year each frequency comes round — for "per year" copy. */
+const FREQUENCY_PER_YEAR: Record<string, number> = {
+  weekly: 52,
+  biweekly: 26,
+  monthly: 12,
+  quarterly: 4,
+  annually: 1,
+};
+
+export function frequencyLabel(key?: string): string {
+  if (!key) return "—";
+  return FREQUENCY_LABEL[key] ?? humanise(key);
+}
+
+export function frequencyPerYear(key?: string): number | null {
+  return FREQUENCY_PER_YEAR[key ?? ""] ?? null;
+}
+
+const BILL_DUE_LABEL: Record<string, string> = {
+  scheduled: "Scheduled",
+  due_soon: "Due soon",
+  past_due: "Past due",
+};
+
+const BILL_DUE_COLOR: Record<string, string> = {
+  // Slate, not green: a bill that is simply not due yet is not an
+  // achievement, and a wall of green badges would make the amber ones
+  // harder to pick out.
+  scheduled: "#6b7e96",
+  due_soon: "#f59e0b",
+  past_due: "#ef4444",
+};
+
+export function billDueLabel(key?: string): string {
+  return BILL_DUE_LABEL[key ?? ""] ?? humanise(key ?? "");
+}
+
+export function billDueColor(key?: string): string {
+  return BILL_DUE_COLOR[key ?? ""] ?? "#6b7e96";
 }
 
 const MAINTENANCE_STATE_LABEL: Record<string, string> = {

@@ -1,25 +1,61 @@
-import type { LoadItem, DriverItem, LoadStopItem } from "./api";
+import type { LoadItem, DriverItem, LoadStopItem, BrokerItem } from "./api";
 
+/**
+ * The labels for `Load::STATUSES`, which `/api/data` serves as `loadStatuses`.
+ *
+ * The set is the API's and the labels are the UI's, the same split
+ * `loadDocumentTypes` and the ledger's enums use. Every lookup falls through
+ * to the raw value, which is what keeps a history entry written before the
+ * lifecycle was renamed — `pending`, `assigned`, `in_transit` — readable
+ * instead of blank.
+ */
 export const LOAD_STATUS_LABEL: Record<string, string> = {
-  pending:    "Pending",
-  assigned:   "Assigned",
-  in_transit: "In Transit",
-  delivered:  "Delivered",
-  cancelled:  "Cancelled",
+  booked:    "Booked",
+  active:    "Active",
+  delivered: "Delivered",
+  completed: "Completed",
+  cancelled: "Cancelled",
 };
 
 export const LOAD_STATUS_COLOR: Record<string, string> = {
-  pending:    "#f59e0b",
-  assigned:   "#0ea5e9",
-  in_transit: "#10b981",
-  delivered:  "#8b5cf6",
-  cancelled:  "#ef4444",
+  booked:    "#f59e0b",
+  active:    "#10b981",
+  delivered: "#8b5cf6",
+  completed: "#0ea5e9",
+  cancelled: "#ef4444",
 };
 
 export function driverLabel(d: DriverItem | LoadItem["driver"]): string {
   if (!d) return "—";
   const name = [d.first_name, d.last_name].filter(Boolean).join(" ");
   return name || `Driver #${d.id}`;
+}
+
+/**
+ * The broker, as one line: "TQL (Total Quality Logistics)".
+ *
+ * `display_name` is the server-built "Name (DBA)" form — the same string the
+ * broker picker and the rate confirmation print — so it wins, and the bare
+ * `name` is only for a row that predates the DBA field. "—" rather than ""
+ * when nothing tendered the load: a cell has to say that it is empty.
+ */
+export function brokerLabel(b: BrokerItem | null | undefined): string {
+  if (!b) return "—";
+  return b.display_name || b.name || `#${b.id}`;
+}
+
+/**
+ * The number a load goes by in a list, as "BL-99812".
+ *
+ * The broker's own number leads because it is the number the other side of
+ * the deal quotes — what their AP matches an invoice against, and what a
+ * shipper's guard asks for at the gate. `reference_number` is this carrier's
+ * internal number and stands in for a load nobody has tendered yet, so a row
+ * entered before the paperwork landed still shows something rather than a
+ * dash. `||` not `??`: an empty string has to fall through too.
+ */
+export function loadRefLabel(load: LoadItem): string {
+  return load.broker_load_number || load.reference_number || `#${load.id}`;
 }
 
 /**

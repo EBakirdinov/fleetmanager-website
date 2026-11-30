@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
-import { Package, Truck as TruckIcon, CheckCircle, Clock, Plus, Trash2 } from "lucide-react";
+import {
+  Package, Truck as TruckIcon, CheckCircle, Clock, FileCheck, Plus, Trash2,
+  CircleDollarSign, Gauge,
+} from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, ActionsMenu,
 } from "../lib/ui";
@@ -8,7 +11,40 @@ import {
   apiListLoads, apiDeleteLoad, ApiError, type LoadItem,
 } from "../lib/api";
 import { formatDate } from "../lib/validators";
-import { LOAD_STATUS_LABEL, LOAD_STATUS_COLOR, driverLabel, laneOf, rpm } from "../lib/loads";
+import {
+  LOAD_STATUS_LABEL, LOAD_STATUS_COLOR, driverLabel, brokerLabel, loadRefLabel, laneOf, rpm,
+} from "../lib/loads";
+import { money, num } from "../lib/expenses";
+
+/**
+ * The load's number over who tendered it.
+ *
+ * Two facts in one cell because they are read together: a dispatcher taking a
+ * call needs the number being quoted at them and the name of whoever is
+ * quoting it, and on a board this wide neither earns a column of its own.
+ *
+ * `loadRefLabel` leads with the broker's own load number and falls back to
+ * this carrier's reference — see its docblock for why that way round. The
+ * broker is muted because it is context for the number above it, not a second
+ * identifier, and it truncates with the full name on hover: `display_name`
+ * carries the DBA ("TQL (Total Quality Logistics)") and runs well past any
+ * width this column can afford.
+ */
+function ReferenceCell({ load }: { load: LoadItem }) {
+  const broker = brokerLabel(load.broker);
+
+  return (
+    <div className="flex flex-col gap-0.5 text-xs font-mono leading-tight">
+      <span className="text-primary font-semibold">{loadRefLabel(load)}</span>
+      <span
+        className="block max-w-[180px] truncate text-muted-foreground"
+        title={load.broker ? broker : undefined}
+      >
+        {broker}
+      </span>
+    </div>
+  );
+}
 
 /**
  * The lane, as "Dallas, TX → Oklahoma City, OK".
@@ -57,6 +93,34 @@ function EquipmentCell({ load }: { load: LoadItem }) {
 }
 
 /**
+ * How far the trip runs — the loaded legs plus the deadhead to pickup, the
+ * same figure the RPM column's `tot` line divides by.
+ *
+ * A dash rather than a zero when the load has never been routed. These miles
+ * are written only by LoadStopManager::refreshRouteCache, which needs every
+ * stop geocoded and a map provider connected, so a load legitimately having
+ * none is the common case — and "nobody has measured this" must not render
+ * the same as "this travelled no distance".
+ *
+ * `est.` marks straight-line mileage, which runs under real road miles.
+ */
+function TripMilesCell({ load }: { load: LoadItem }) {
+  const miles = load.total_miles;
+  if (miles === null || miles === undefined || miles <= 0) {
+    return <span className="text-xs text-muted-foreground">—</span>;
+  }
+
+  return (
+    <span className="text-xs font-mono text-foreground">
+      {num(miles)}
+      {load.miles_source === "estimated" && (
+        <span className="text-muted-foreground/60 ml-1">est.</span>
+      )}
+    </span>
+  );
+}
+
+/**
  * Loaded over total rate per mile.
  *
  * Both are dashes rather than zeros whenever the figure would be meaningless
@@ -86,6 +150,59 @@ function RpmCell({ load }: { load: LoadItem }) {
       </span>
     </div>
   );
+}
+
+/**
+ * What the Total Revenue and Avg. RPM tiles report, over whichever loads the
+ * status chips currently show — so the tiles summarise the table beneath them
+ * rather than a different set of loads.
+ *
+ * Cancelled loads are left out of both figures, the exclusion
+ * LoadRepository::brokerRollup() already applies server-side: a cancelled
+ * load's rate is money the company never earned. They have no chip of their
+ * own, so this only ever subtracts from the "all" view.
+ *
+ * RPM is weighted — total revenue over total miles, not the mean of the
+ * per-load figures — which is how the API computes `rate_per_mile`. Its
+ * numerator counts only loads that also carry miles: folding in a priced but
+ * unrouted load would add revenue with no distance under it and inflate the
+ * rate for the whole fleet.
+ *
+ * `countable` is what the tiles are honest about themselves with. Both figures
+ * have real gaps — a load nobody has priced, a load nobody has routed — and a
+ * headline that silently averages over a fraction of the fleet is worse than
+ * one that says which fraction.
+ */
+function revenueStats(loads: LoadItem[]) {
+  let countable = 0, revenue = 0, priced = 0;
+  let ratedRevenue = 0, ratedMiles = 0, rated = 0, estimated = false;
+
+  for (const l of loads) {
+    if (l.status === "cancelled") continue;
+    countable++;
+
+    const rate = l.rate;
+    if (rate === null || rate === undefined || rate <= 0) continue;
+    revenue += rate;
+    priced++;
+
+    const miles = l.total_miles;
+    if (miles === null || miles === undefined || miles <= 0) continue;
+    ratedRevenue += rate;
+    ratedMiles   += miles;
+    // Both halves, not just the miles — a load that has been routed but never
+    // priced contributes nothing to a rate per mile, so counting it here would
+    // name a bigger sample than the figure actually rests on.
+    rated++;
+    if (l.miles_source === "estimated") estimated = true;
+  }
+
+  return {
+    countable, revenue, priced, rated, estimated,
+    // rpm() already returns null rather than "$0.00" when either side is
+    // missing, which is exactly the distinction these tiles need.
+    avgRpm: rpm(ratedRevenue, ratedMiles),
+  };
 }
 
 export default function Loads() {
@@ -118,7 +235,7 @@ export default function Loads() {
   }
 
   async function handleDelete(l: LoadItem) {
-    const label = l.reference_number ?? `load #${l.id}`;
+    const label = loadRefLabel(l);
     if (!window.confirm(`Delete ${label}? This cannot be undone.`)) return;
     setDeleting(true);
     try {
@@ -132,26 +249,71 @@ export default function Loads() {
     }
   }
 
+  /**
+   * One tile per lifecycle state, each a filter. `cancelled` has no tile: it
+   * is not a stage of the journey, it is the journey being called off, and a
+   * chip counting it would sit beside four that count work in progress.
+   * Cancelled loads are still in "Total Loads" and still reachable there.
+   */
   const total     = items.length;
-  const pending   = items.filter(l => l.status === "pending").length;
-  const inTransit = items.filter(l => l.status === "assigned" || l.status === "in_transit").length;
+  const booked    = items.filter(l => l.status === "booked").length;
+  const active    = items.filter(l => l.status === "active").length;
   const delivered = items.filter(l => l.status === "delivered").length;
+  const completed = items.filter(l => l.status === "completed").length;
 
-  const filtered =
-      statusFilter === "all"        ? items
-    : statusFilter === "pending"    ? items.filter(l => l.status === "pending")
-    : statusFilter === "in_transit" ? items.filter(l => l.status === "assigned" || l.status === "in_transit")
-    : statusFilter === "delivered"  ? items.filter(l => l.status === "delivered")
-    : items;
+  const filtered = statusFilter === "all"
+    ? items
+    : items.filter(l => l.status === statusFilter);
+
+  const stats = revenueStats(filtered);
+
+  /**
+   * Whether the caller holds `loads.view_rate`, read off the payload rather
+   * than re-derived from their role: the API omits `rate` entirely without the
+   * permission, so a payload carrying no rate anywhere is the API's own answer.
+   *
+   * Asked of every load rather than of `filtered`, so the money tiles don't
+   * vanish when a chip happens to select only unpriced loads — that is a gap
+   * in the data, which the tiles report, not a loss of permission.
+   */
+  const hasRates = items.some(l => l.rate !== null && l.rate !== undefined);
 
   return (
     <div className="flex flex-col gap-4">
       {/* KPIs */}
-      <div className="flex gap-3">
-        <KpiCard label="Total Loads" value={total}     icon={Package}     accent="#6b7e96" active={statusFilter === "all"}        onClick={() => setStatusFilter("all")} />
-        <KpiCard label="Pending"     value={pending}   icon={Clock}       accent="#f59e0b" active={statusFilter === "pending"}    onClick={() => setStatusFilter("pending")} />
-        <KpiCard label="In Transit"  value={inTransit} icon={TruckIcon}   accent="#10b981" active={statusFilter === "in_transit"} onClick={() => setStatusFilter("in_transit")} />
-        <KpiCard label="Delivered"   value={delivered} icon={CheckCircle} accent="#8b5cf6" active={statusFilter === "delivered"}  onClick={() => setStatusFilter("delivered")} />
+      <div className="flex gap-3 flex-wrap">
+        <KpiCard label="Total Loads" value={total}     icon={Package}     accent="#6b7e96"                         active={statusFilter === "all"}       onClick={() => setStatusFilter("all")} />
+        <KpiCard label="Booked"      value={booked}    icon={Clock}       accent={LOAD_STATUS_COLOR.booked}        active={statusFilter === "booked"}    onClick={() => setStatusFilter("booked")} />
+        <KpiCard label="Active"      value={active}    icon={TruckIcon}   accent={LOAD_STATUS_COLOR.active}        active={statusFilter === "active"}    onClick={() => setStatusFilter("active")} />
+        <KpiCard label="Delivered"   value={delivered} icon={CheckCircle} accent={LOAD_STATUS_COLOR.delivered}     active={statusFilter === "delivered"} onClick={() => setStatusFilter("delivered")} />
+        <KpiCard label="Completed"   value={completed} icon={FileCheck}   accent={LOAD_STATUS_COLOR.completed}     active={statusFilter === "completed"} onClick={() => setStatusFilter("completed")} />
+        {/* Statistics, not filters, unlike the five beside them — no onClick,
+            so the tiles are inert. Hidden outright from a caller without
+            loads.view_rate, who has no rate to total. */}
+        {hasRates && (
+          <>
+            <KpiCard
+              label="Total Revenue"
+              value={stats.priced > 0 ? (money(String(stats.revenue)) ?? "—") : "—"}
+              sub={stats.priced === 0
+                ? "No priced loads"
+                : stats.priced < stats.countable
+                  ? `${stats.priced} of ${stats.countable} priced`
+                  : undefined}
+              icon={CircleDollarSign}
+              accent="#10b981"
+            />
+            <KpiCard
+              label="Avg. RPM"
+              value={stats.avgRpm ?? "—"}
+              sub={stats.rated === 0
+                ? "No priced, routed loads"
+                : `from ${stats.rated} of ${stats.countable} loads${stats.estimated ? " · est." : ""}`}
+              icon={Gauge}
+              accent="#3b82f6"
+            />
+          </>
+        )}
       </div>
 
       {toast && (
@@ -179,10 +341,10 @@ export default function Loads() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1180px]">
+            <table className="w-full min-w-[1260px]">
               <thead>
                 <tr className="border-b border-border bg-muted/40">
-                  {["Reference", "Lane", "Equipment", "Driver", "Pickup", "Delivery", "Rate", "RPM", "Status", ""].map(h => (
+                  {["Reference", "Lane", "Equipment", "Driver", "Pickup", "Delivery", "Rate", "Trip Miles", "RPM", "Status", ""].map(h => (
                     <th key={h} className="text-left px-3 py-2.5 text-xs font-mono text-muted-foreground tracking-wider whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -201,13 +363,11 @@ export default function Loads() {
                       }
                     }}
                     tabIndex={0}
-                    aria-label={`Open load ${l.reference_number ?? l.id}`}
+                    aria-label={`Open load ${loadRefLabel(l)}`}
                     className="border-b border-border/50 hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring cursor-pointer transition-colors"
                   >
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span className="text-xs font-mono text-primary font-semibold">
-                        {l.reference_number ?? `#${l.id}`}
-                      </span>
+                      <ReferenceCell load={l} />
                     </td>
                     <td className="px-3 py-2.5 text-xs text-foreground">
                       <LaneCell load={l} />
@@ -226,6 +386,9 @@ export default function Loads() {
                     </td>
                     <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">
                       {l.rate ? `$${Number(l.rate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <TripMilesCell load={l} />
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <RpmCell load={l} />
@@ -247,7 +410,7 @@ export default function Loads() {
                 ))}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={10} className="px-3 py-10 text-center text-xs font-mono text-muted-foreground">No loads found</td>
+                    <td colSpan={11} className="px-3 py-10 text-center text-xs font-mono text-muted-foreground">No loads found</td>
                   </tr>
                 )}
               </tbody>

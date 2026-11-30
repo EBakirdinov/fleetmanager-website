@@ -15,6 +15,7 @@ import {
   type DriverDocumentType,
 } from "../lib/api";
 import { useRefData } from "../lib/data";
+import { DRIVER_STATUS_LABEL, DRIVER_STATUS_COLOR } from "../lib/drivers";
 import {
   validateRequired, validateEmail, validatePhone, validateSSN, validateZip,
   validateFutureDate, validatePositiveInt, combineValidators, formatDate,
@@ -313,15 +314,6 @@ const DOCUMENT_SLOTS: { type: DriverDocumentType; label: string; hint?: string }
   { type: "proof_of_address",    label: "Proof of Address",    hint: "Utility bill / lease agreement" },
   { type: "other",               label: "Other Document" },
 ];
-
-// ─── Status helpers ──────────────────────────────────────────────────────────
-
-const DRIVER_STATUS_LABEL: Record<string, string> = {
-  active: "Active", off_duty: "Off Duty", on_leave: "On Leave", suspended: "Suspended", terminated: "Terminated",
-};
-const DRIVER_STATUS_COLOR: Record<string, string> = {
-  active: "#10b981", off_duty: "#f59e0b", on_leave: "#38bdf8", suspended: "#ef4444", terminated: "#6b7e96",
-};
 
 // ─── Expiry helpers ──────────────────────────────────────────────────────────
 

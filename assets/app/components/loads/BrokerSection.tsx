@@ -1,6 +1,7 @@
 import { Handshake, AlertTriangle } from "lucide-react";
 import { SectionCard, Row, SelectCell, TextCell, captionCls } from "../../lib/cells";
 import type { BrokerItem } from "../../lib/api";
+import { brokerLabel } from "../../lib/loads";
 
 /**
  * Section — Broker / Customer (controlled).
@@ -49,10 +50,6 @@ function termsLine(b: BrokerItem): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
-function brokerName(b: BrokerItem): string {
-  return b.display_name || b.name || `#${b.id}`;
-}
-
 // ─── Section ─────────────────────────────────────────────────────────────────
 
 export default function BrokerSection({
@@ -78,13 +75,13 @@ export default function BrokerSection({
           label="Broker"
           hint="Who tendered this load. Manage the directory on the Brokers page."
           value={value.brokerId}
-          readLabel={selected ? brokerName(selected) : ""}
+          readLabel={selected ? brokerLabel(selected) : ""}
           onChange={v => onChange({ brokerId: v })}
         >
           <option value="">— none —</option>
           {brokers.map(b => (
             <option key={b.id} value={String(b.id)}>
-              {brokerName(b)}{b.mc_number ? ` · ${b.mc_number}` : ""}
+              {brokerLabel(b)}{b.mc_number ? ` · ${b.mc_number}` : ""}
             </option>
           ))}
         </SelectCell>

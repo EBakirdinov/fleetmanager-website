@@ -305,7 +305,7 @@ export interface TruckItem {
   state_inspection_date?: string | null;
   current_location?: string | null;
   home_terminal?: string | null;
-  assigned_driver?: { id: number; first_name: string; last_name: string; phone?: string | null } | null;
+  assigned_driver?: { id: number; status: string; first_name: string; last_name: string; phone?: string | null } | null;
   assigned_trailer?: { id: number; trailer_number: string } | null;
   eld_source?: string | null;
   external_id?: string | null;
@@ -788,6 +788,16 @@ export async function apiDeleteBroker(id: number): Promise<void> {
   await apiProxy<unknown>(`broker/${id}`, { method: "DELETE" });
 }
 
+/**
+ * How a load's deadhead origin was arrived at.
+ *
+ * `previous_load` is the driver's own last delivery before this pickup,
+ * `truck` a live ELD position that was only correct at `deadhead_origin_at`,
+ * `manual` a dispatcher overriding both. Read it before trusting the
+ * deadhead the way `miles_source` is read before trusting the mileage.
+ */
+export type DeadheadOriginSource = "previous_load" | "truck" | "manual";
+
 export interface LoadItem {
   id: number;
   status: string;
@@ -843,6 +853,24 @@ export interface LoadItem {
   loaded_miles?: number | null;
   empty_miles?:  number | null;
   miles_source?: "routed" | "estimated" | null;
+
+  /**
+   * Where the deadhead is measured from — recorded when the load was created
+   * and moved only by a dispatcher.
+   *
+   * The empty leg used to be routed from the truck's position this minute, so
+   * a load entered weeks after it ran was given the deadhead from wherever its
+   * tractor happened to be that afternoon. Section 1 routes from these instead.
+   *
+   * `deadhead_origin_at` is when the truck was seen there, which is not
+   * `routed_at` — for a backfilled load the two are weeks apart, and the gap
+   * is what tells a reader how much to trust the figure.
+   */
+  deadhead_origin_lat?:    number | null;
+  deadhead_origin_lng?:    number | null;
+  deadhead_origin_label?:  string | null;
+  deadhead_origin_source?: DeadheadOriginSource | null;
+  deadhead_origin_at?:     string | null;
 
   /**
    * Truck and trailer, flattened by the server. A load carries no equipment
@@ -1192,6 +1220,16 @@ export interface GeocodeResult {
   lat:       number;
   lng:       number;
   formatted: string;
+
+  /**
+   * Structured geography from the provider's address components. Always in
+   * the response — GeocodeController hands back GeocodingService::geocode()
+   * whole — but only declared once a caller wanted the short label: a typed
+   * zip should read "Laredo, TX", not "1100 Water St, Laredo, TX 78040, USA".
+   */
+  city?:  string | null;
+  state?: string | null;
+  zip?:   string | null;
 }
 
 export interface RouteSummary {
@@ -2005,6 +2043,13 @@ export interface ExpenseFilters {
   date_from?: string;
   date_to?: string;
   category?: string[];
+  /**
+   * Categories to omit. The ledger tab sends driver_pay so payroll is not
+   * listed twice beside its own tab; the API adds it on its own for a caller
+   * who holds expenses but not settlements, so what comes back may be
+   * narrower than what was asked for.
+   */
+  exclude_category?: string[];
   payment_method?: string[];
   review_status?: string[];
   source?: string[];
@@ -2093,6 +2138,105 @@ export async function apiUpdateExpense(id: number, data: Record<string, unknown>
 
 export async function apiDeleteExpense(id: number): Promise<void> {
   await apiProxy<unknown>(`expense/${id}`, { method: "DELETE" });
+}
+
+// ─── Recurring commitments ───────────────────────────────────────────────────
+
+/**
+ * A bill the fleet owes again and again — the truck note, the premium, the
+ * yard rent.
+ *
+ * A schedule, not a cost. Nothing here has been paid; recording a payment is
+ * what writes a ledger row, and it is the only thing that does. `due_state`
+ * and `days_until_due` are derived by the API per request rather than stored,
+ * so a row is never stale and there is no flag anyone can forget to clear.
+ *
+ * Money is optional for the same reason it is on ExpenseItem: amounts live
+ * behind expenses.view_amounts and arrive *absent* rather than zeroed. Render
+ * a dash, never $0.00.
+ */
+export interface RecurringExpenseItem {
+  id: number;
+  status: number;
+  category: string;
+  vendor_name?: string;
+  description?: string;
+  amount?: string;
+  currency?: string;
+  /** The per-period amount normalised to a month, for the commitments tile. */
+  monthly_amount?: string;
+  payment_method?: string;
+  frequency: string;
+  next_due_on: string;
+  last_paid_on?: string;
+  due_state: "scheduled" | "due_soon" | "past_due";
+  days_until_due: number;
+  /** All three absent is the "Company overhead" allocation. */
+  truck?: TruckItem | null;
+  trailer?: TrailerItem | null;
+  driver?: DriverItem | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/**
+ * Every commitment in one request, worst first.
+ *
+ * Unpaginated, unlike the ledger: a fleet has dozens of these, not thousands,
+ * and the three tiles have to total the whole set rather than a page. Same
+ * bargain apiListMaintenanceSchedules() makes. `next_due_on` ascending is
+ * worst-first for free — past-due dates are the earliest ones.
+ */
+export async function apiListRecurringExpenses(): Promise<RecurringExpenseItem[]> {
+  const res = await apiProxy<{ outcome: string; data: PaginatedData<RecurringExpenseItem> }>(
+    "expense/recurring?count=200&sort=next_due_on:asc",
+  );
+  return pageItems(res);
+}
+
+/** Request bodies are camelCase — they bind to Symfony forms. */
+export async function apiCreateRecurringExpense(
+  data: Record<string, unknown>,
+): Promise<RecurringExpenseItem> {
+  const res = await apiProxy<{ outcome: string; data: RecurringExpenseItem }>("expense/recurring", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return res.data;
+}
+
+export async function apiUpdateRecurringExpense(
+  id: number,
+  data: Record<string, unknown>,
+): Promise<void> {
+  await apiProxy<unknown>(`expense/recurring/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function apiDeleteRecurringExpense(id: number): Promise<void> {
+  await apiProxy<unknown>(`expense/recurring/${id}`, { method: "DELETE" });
+}
+
+/**
+ * Record that a bill was paid. Writes one ledger row and moves the due date
+ * on by one period — so a bill three months behind takes three of these and
+ * posts three rows, each dated to the period it settled.
+ *
+ * Everything in the body is optional and defaults to what the schedule
+ * expects, which is what makes Record payment a single click. It does not
+ * move money.
+ */
+export async function apiRecordRecurringPayment(
+  id: number,
+  data: Record<string, unknown> = {},
+): Promise<ExpenseItem> {
+  const res = await apiProxy<{ outcome: string; data: ExpenseItem }>(
+    `expense/recurring/${id}/payment`,
+    { method: "POST", body: JSON.stringify(data) },
+  );
+  return res.data;
 }
 
 // ─── Maintenance ─────────────────────────────────────────────────────────────

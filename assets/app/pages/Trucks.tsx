@@ -1,5 +1,8 @@
 import { useState, useEffect, useMemo } from "react";
 import { useRefData } from "../lib/data";
+import {
+  DRIVER_STATUS_LABEL, DRIVER_STATUS_COLOR, DRIVER_STATUS_FALLBACK, driverIsDriving,
+} from "../lib/drivers";
 import { Truck, AlertCircle, CheckCircle, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, SlideDrawer, DrawerSection, DrawerFieldRow,
@@ -803,6 +806,16 @@ export default function Trucks() {
                             ? (
                               <>
                                 <div className="text-xs text-foreground">{driverName}</div>
+                                {/* Suspended and on-leave drivers keep their truck,
+                                    so the name alone would read as driving it. */}
+                                {!driverIsDriving(t.assigned_driver!.status) && (
+                                  <div className="mt-0.5">
+                                    <StatusPill
+                                      label={DRIVER_STATUS_LABEL[t.assigned_driver!.status] ?? t.assigned_driver!.status}
+                                      color={DRIVER_STATUS_COLOR[t.assigned_driver!.status] ?? DRIVER_STATUS_FALLBACK}
+                                    />
+                                  </div>
+                                )}
                                 {t.assigned_driver?.phone && (
                                   <div className="text-[11px] font-mono text-muted-foreground mt-0.5">{t.assigned_driver.phone}</div>
                                 )}
