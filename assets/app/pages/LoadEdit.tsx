@@ -8,6 +8,7 @@ import {
   type LoadItem, type LoadStopItem, type BrokerItem,
 } from "../lib/api";
 import { driverLabel } from "../lib/loads";
+import { useRefData } from "../lib/data";
 
 import BasicInfoSection, {
   type WeatherPreview, type DeadheadOrigin,
@@ -70,6 +71,7 @@ export default function LoadEdit() {
   const navigate = useNavigate();
 
   const [load,    setLoad]    = useState<LoadItem | null>(null);
+  const { data: ref } = useRefData();
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState<string | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
@@ -351,7 +353,7 @@ export default function LoadEdit() {
           rule still holds: opening Notes leaves the ledger at rest. */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
         <EditableSection
-          value={rateFormOf(load)}
+          value={rateFormOf(load, ref?.accessorialPresets)}
           onSave={draft => saveLoad(rateCostFormToPayload(draft))}
         >
           {(draft, patch) => (
@@ -480,7 +482,7 @@ function pickupFormOf(stop: LoadStopItem | null): PickupFormState {
     hoursEnd:       stop.hours_end       ?? "",
     phone:          stop.phone           ?? "",
     schedulingType: stop.scheduling_type ?? "",
-    reference:      stop.reference       ?? "",
+    references:     stop.references?.length ? stop.references : [""],
   };
 }
 
@@ -496,7 +498,7 @@ function deliveryFormOf(stop: LoadStopItem | null): DeliveryFormState {
     contactPerson: stop.contact_person ?? "",
     phone:         stop.phone          ?? "",
     instructions:  stop.instructions   ?? "",
-    reference:     stop.reference      ?? "",
+    references:    stop.references?.length ? stop.references : [""],
     podRequired:   stop.pod_required   ?? false,
     storeDc:       stop.store_dc       ?? "",
     schedulingType: stop.scheduling_type ?? "",
@@ -526,8 +528,8 @@ function equipmentFormOf(load: LoadItem): EquipmentFormState {
  * The breakdown is the stored lines laid over the full catalog, so every
  * named line is on screen whether or not this load has a row for it.
  */
-function rateFormOf(load: LoadItem): RateCostFormState {
-  return { lines: linesFromApi(load.accessorial_lines) };
+function rateFormOf(load: LoadItem, presets?: Record<string, string>): RateCostFormState {
+  return { lines: linesFromApi(load.accessorial_lines, presets) };
 }
 
 function brokerFormOf(load: LoadItem): BrokerFormState {

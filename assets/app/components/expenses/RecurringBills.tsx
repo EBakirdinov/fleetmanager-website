@@ -30,10 +30,10 @@ import {
  *
  * ── Nothing here spends money ───────────────────────────────────────────
  *
- * A schedule is a forecast. Record payment is the only thing that writes a
- * ledger row, and it writes exactly one, dated to the period it settles. The
- * footer says so, because "Record payment" beside a dollar figure reads like
- * a bank transfer and is not one.
+ * A schedule is a forecast until its due date. Then the API's daily
+ * app:recurring-expense:record-due job posts one ledger row, dated to the
+ * period it settles, and rolls the bill on. Record payment does the same
+ * thing early or at a different amount. Neither moves any money.
  *
  * ── Fetched whole ───────────────────────────────────────────────────────
  *
@@ -50,10 +50,12 @@ type DueFilter = "" | "past_due" | "due_soon" | "scheduled";
 /** Blank in the allocation select: the bill belongs to the company. */
 const COMPANY_OVERHEAD = "";
 
-export default function RecurringBills({ trucks, trailers, onToast }: {
+export default function RecurringBills({ trucks, trailers, onToast, onPaid }: {
   trucks: TruckItem[];
   trailers: TrailerItem[];
   onToast: (ok: boolean, msg: string) => void;
+  /** A payment wrote a ledger row, so the page's Total Expenses is stale. */
+  onPaid: () => void | Promise<void>;
 }) {
   const { data: ref } = useRefData();
   const { user } = useAuth();
@@ -62,6 +64,7 @@ export default function RecurringBills({ trucks, trailers, onToast }: {
   const [loading, setLoading] = useState(true);
   const [search,  setSearch]  = useState("");
   const [due,     setDue]     = useState<DueFilter>("");
+  const [category, setCategory] = useState("");
   const [editing, setEditing] = useState<RecurringExpenseItem | null>(null);
   const [adding,  setAdding]  = useState(false);
   const [paying,  setPaying]  = useState<RecurringExpenseItem | null>(null);
@@ -83,17 +86,43 @@ export default function RecurringBills({ trucks, trailers, onToast }: {
 
   useEffect(() => { void load(); }, [load]);
 
-  const visible = useMemo(() => {
+  /** Every filter but the category strip's: what the chips count over. */
+  const matching = useMemo(() => {
     const needle = search.trim().toLowerCase();
 
     return items.filter((i) => {
       if (due !== "" && i.due_state !== due) return false;
       if (needle === "") return true;
 
-      return [i.vendor_name, i.description, categoryLabel(i.category)]
+      return [i.vendor_name, i.description, billCategoryLabel(i)]
         .some((field) => (field ?? "").toLowerCase().includes(needle));
     });
   }, [items, search, due]);
+
+  /**
+   * One chip per category the fleet has a bill in, taken from the whole set
+   * so a chip does not vanish when the search narrows it to zero — it shows
+   * (0) instead, which says why the table is empty. The counts are over the
+   * other filters, so each chip says how many rows clicking it would show.
+   */
+  const categoryChips = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const i of items) counts.set(i.category, 0);
+    for (const i of matching) counts.set(i.category, (counts.get(i.category) ?? 0) + 1);
+
+    return [...counts.entries()]
+      .map(([key, count]) => ({ key, label: categoryLabel(key), count }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [items, matching]);
+
+  // A category whose last bill was deleted falls back to All rather than
+  // leaving an empty table with no chip lit to explain it.
+  const activeCategory = categoryChips.some((c) => c.key === category) ? category : "";
+
+  const visible = useMemo(
+    () => activeCategory === "" ? matching : matching.filter((i) => i.category === activeCategory),
+    [matching, activeCategory],
+  );
 
   /**
    * The three tiles, over every commitment rather than the filtered view —
@@ -210,8 +239,31 @@ export default function RecurringBills({ trucks, trailers, onToast }: {
           </span>
         </div>
 
+        {categoryChips.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap px-3 py-2 border-b border-border">
+            <CategoryChip
+              label="All"
+              count={matching.length}
+              active={activeCategory === ""}
+              onClick={() => setCategory("")}
+            />
+            {categoryChips.map((c) => (
+              <CategoryChip
+                key={c.key}
+                label={c.label}
+                count={c.count}
+                active={activeCategory === c.key}
+                // A second click on the lit chip goes back to All, the way
+                // the tiles above toggle their due filter.
+                onClick={() => setCategory(activeCategory === c.key ? "" : c.key)}
+              />
+            ))}
+          </div>
+        )}
+
         <BillsTable
           items={visible}
+          filtered={items.length > 0}
           loading={loading}
           canEdit={canEdit}
           canCreate={canCreate}
@@ -250,7 +302,7 @@ export default function RecurringBills({ trucks, trailers, onToast }: {
           bill={paying}
           paymentMethods={ref?.expensePaymentMethods ?? []}
           onClose={() => setPaying(null)}
-          onSaved={async (msg) => { setPaying(null); onToast(true, msg); await load(); }}
+          onSaved={async (msg) => { setPaying(null); onToast(true, msg); await Promise.all([load(), onPaid()]); }}
           onError={(msg) => onToast(false, msg)}
         />
       )}
@@ -258,10 +310,49 @@ export default function RecurringBills({ trucks, trailers, onToast }: {
   );
 }
 
+// ─── Category strip ──────────────────────────────────────────────────────────
+
+/** "Other — Yard rent" for a labelled Other bill, the plain category otherwise. */
+function billCategoryLabel(bill: RecurringExpenseItem): string {
+  return bill.category === "other" && bill.subcategory
+    ? `${categoryLabel(bill.category)} — ${bill.subcategory}`
+    : categoryLabel(bill.category);
+}
+
+/**
+ * One choice out of many, so no check mark: ToggleButton's "✓" says "this one
+ * is also on", and only one chip is ever lit. Same tint and border as that
+ * control so the two read as one family.
+ */
+function CategoryChip({ label, count, active, onClick }: {
+  label: string;
+  count: number;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap ${
+        active
+          ? "bg-primary/15 border-primary/50 text-primary"
+          : "border-border text-muted-foreground hover:text-foreground hover:border-muted-foreground/40"
+      }`}
+    >
+      {label}
+      <span className={active ? "text-primary/70" : "text-muted-foreground/60"}> ({count})</span>
+    </button>
+  );
+}
+
 // ─── Table ───────────────────────────────────────────────────────────────────
 
-function BillsTable({ items, loading, canEdit, canCreate, canDelete, onManage, onPay, onDelete }: {
+function BillsTable({ items, filtered, loading, canEdit, canCreate, canDelete, onManage, onPay, onDelete }: {
   items: RecurringExpenseItem[];
+  /** True when there are bills, just none that pass the filters. */
+  filtered: boolean;
   loading: boolean;
   canEdit: boolean;
   canCreate: boolean;
@@ -298,7 +389,11 @@ function BillsTable({ items, loading, canEdit, canCreate, canDelete, onManage, o
             const amount = money(bill.amount, bill.currency);
 
             return (
-              <tr key={bill.id} className="border-b border-border/50 hover:bg-muted/40 transition-colors">
+              <tr
+                key={bill.id}
+                onClick={canEdit ? () => onManage(bill) : undefined}
+                className={`border-b border-border/50 hover:bg-muted/40 transition-colors ${canEdit ? "cursor-pointer" : ""}`}
+              >
                 <td className="px-3 py-2.5">
                   <div className="text-xs font-mono text-foreground">{bill.vendor_name || "—"}</div>
                   {bill.description && (
@@ -308,7 +403,7 @@ function BillsTable({ items, loading, canEdit, canCreate, canDelete, onManage, o
                   )}
                 </td>
                 <td className="px-3 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">
-                  {categoryLabel(bill.category)}
+                  {billCategoryLabel(bill)}
                 </td>
                 <td className="px-3 py-2.5 text-xs font-mono text-muted-foreground whitespace-nowrap">
                   {units.length > 0 ? units.join(", ") : "Company"}
@@ -327,7 +422,7 @@ function BillsTable({ items, loading, canEdit, canCreate, canDelete, onManage, o
                 <td className="px-3 py-2.5 text-xs font-mono text-foreground text-right whitespace-nowrap">
                   {amount ?? "—"}
                 </td>
-                <td className="px-3 py-2.5 text-right">
+                <td className="px-3 py-2.5 text-right" onClick={e => e.stopPropagation()}>
                   <ActionsMenu
                     items={[
                       ...(canCreate ? [{ label: "Record payment", icon: Receipt, onClick: () => onPay(bill) }] : []),
@@ -343,7 +438,7 @@ function BillsTable({ items, loading, canEdit, canCreate, canDelete, onManage, o
           {items.length === 0 && (
             <tr>
               <td colSpan={headers.length} className="px-3 py-10 text-center text-xs font-mono text-muted-foreground">
-                {loading ? "Loading…" : "No recurring bills yet"}
+                {loading ? "Loading…" : filtered ? "No bills match these filters" : "No recurring bills yet"}
               </td>
             </tr>
           )}
@@ -377,6 +472,7 @@ function BillModal({
   const today = new Date().toISOString().slice(0, 10);
 
   const [category,    setCategory]    = useState(bill?.category ?? "insurance");
+  const [label,       setLabel]       = useState(bill?.subcategory ?? "");
   const [vendor,      setVendor]      = useState(bill?.vendor_name ?? "");
   const [description, setDescription] = useState(bill?.description ?? "");
   const [amount,      setAmount]      = useState(bill?.amount ?? "");
@@ -421,6 +517,8 @@ function BillModal({
 
       const payload = {
         category,
+        // Only an "Other" bill carries a label; switching away clears it.
+        subcategory: category === "other" ? label.trim() || null : null,
         vendorName: vendor || null,
         description: description || null,
         amount: Number(amount),
@@ -464,8 +562,8 @@ function BillModal({
     >
       <div className="flex flex-col gap-3">
         <p className="text-xs font-mono text-muted-foreground">
-          Due dates show in the recurring bill list. A cost is posted to the ledger only when you
-          record a payment.
+          On its due date, each bill posts its amount to the ledger and moves to the next cycle.
+          Use Record payment to post it early or at a different amount.
         </p>
 
         <DrawerFieldRow cols={2}>
@@ -474,6 +572,18 @@ function BillModal({
           </DrawerSelect>
           <DrawerField label="Vendor / payee" value={vendor} onChange={setVendor} />
         </DrawerFieldRow>
+
+        {/* "Other" says nothing on its own, so it gets a name of its own. The
+            payment it produces carries the same label into the ledger. */}
+        {category === "other" && (
+          <DrawerField
+            label="What is it? (optional)"
+            value={label}
+            onChange={setLabel}
+            maxLength={60}
+            hint="e.g. Yard rent, Parking"
+          />
+        )}
 
         <DrawerFieldRow cols={2}>
           <DrawerField label="Expected amount (USD)" type="number" value={amount} onChange={setAmount} required mono />
@@ -579,7 +689,7 @@ function RecordPaymentModal({ bill, paymentMethods, onClose, onSaved, onError }:
     >
       <div className="flex flex-col gap-3">
         <div className="text-xs font-mono text-muted-foreground">
-          <div className="text-foreground">{bill.vendor_name || categoryLabel(bill.category)}</div>
+          <div className="text-foreground">{bill.vendor_name || billCategoryLabel(bill)}</div>
           <div className="mt-1">
             {frequencyLabel(bill.frequency)} · due {formatDate(bill.next_due_on)}
           </div>

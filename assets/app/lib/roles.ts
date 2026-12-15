@@ -1,9 +1,12 @@
 /**
- * Single source of truth for role labels and colors.
+ * How each role reads: its label and colour.
  *
- * These mirror the constants in the API's `App\Entity\User` — keep the two in
- * sync. ROLE_SUPER_ADMIN is deliberately absent: it is internal and the API
- * refuses to assign it.
+ * Which roles may be handed out, the default, and which only a holder may
+ * grant are the API's (`/api/data`: assignableRoles, defaultRole,
+ * holderGrantedRoles). ROLE_SUPER_ADMIN is deliberately absent: it is internal
+ * and the API refuses to assign it.
+ *
+ * ROLE_MAP is ordered most privileged first; primaryRole() relies on that.
  */
 
 export interface RoleDef {
@@ -27,18 +30,15 @@ export const ROLE_MAP: Record<string, RoleDef> = {
   ROLE_USER:       { label: "User",       color: "#8b5cf6" },
 };
 
-/** Assignable on the Workers page, most privileged first. Mirrors User::ASSIGNABLE_ROLES. */
-export const ASSIGNABLE_ROLES = ["ROLE_OWNER", "ROLE_MANAGER", "ROLE_DISPATCHER"];
-
-/** The role a new worker gets when none is chosen — the least privileged one. */
-export const DEFAULT_ROLE = "ROLE_DISPATCHER";
-
-/** A role still held by existing rows but no longer offered (ROLE_USER, ROLE_PARTNER). */
-export function isLegacyRole(role: string): boolean {
+/**
+ * A role still held by existing rows but no longer offered (ROLE_USER,
+ * ROLE_PARTNER). `assignable` is `/api/data`'s assignableRoles.
+ */
+export function isLegacyRole(role: string, assignable: string[]): boolean {
   // ROLE_DRIVER is not assignable either, but it is forthcoming rather than
   // retired, so it must not be labelled as legacy.
   if (role === "ROLE_DRIVER") return false;
-  return role in ROLE_MAP && !ASSIGNABLE_ROLES.includes(role);
+  return role in ROLE_MAP && !assignable.includes(role);
 }
 
 /**
@@ -54,10 +54,7 @@ export const WORKER_ADMIN_ROLES = ["ROLE_OWNER", "ROLE_MANAGER"];
 /** The most privileged role a user holds, or null if they hold none we know. */
 export function primaryRole(roles: string[] | null | undefined): string | null {
   if (!roles || roles.length === 0) return null;
-  for (const role of ASSIGNABLE_ROLES) {
-    if (roles.includes(role)) return role;
-  }
-  return roles.find(r => r in ROLE_MAP) ?? null;
+  return Object.keys(ROLE_MAP).find(r => roles.includes(r)) ?? null;
 }
 
 export function roleLabel(roles: string[] | null | undefined): string {

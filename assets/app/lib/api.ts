@@ -1,5 +1,14 @@
 import type { EffectivePermissions } from "./permissions";
 
+/**
+ * Where an inspection stands, computed by the API (EntityInspectionStateTrait):
+ * none, completed (inside the last 7 days), due with `months_left`, or overdue.
+ */
+export interface InspectionState {
+  state: "none" | "completed" | "due" | "overdue";
+  months_left?: number;
+}
+
 export interface CompanyData {
   id?: number | string;
   name?: string | null;
@@ -297,6 +306,9 @@ export interface TruckItem {
   engine_hours?: number | null;
   fuel_capacity?: number | null;
   federal_inspection_interval?: number | null;
+  /** Worked out by the API — see InspectionState. */
+  federal_inspection_state?: InspectionState;
+  state_inspection_state?:   InspectionState;
   state_inspection_interval?: number | null;
   oil_change_interval?: number | null;
   pm_service_interval?: number | null;
@@ -353,6 +365,9 @@ export interface TrailerItem {
   tire_change_interval?: number | null;
   pm_service_interval?: number | null;
   federal_inspection_interval?: number | null;
+  /** Worked out by the API — see InspectionState. */
+  federal_inspection_state?: InspectionState;
+  state_inspection_state?:   InspectionState;
   state_inspection_interval?: number | null;
   federal_inspection_date?: string | null;
   state_inspection_date?: string | null;
@@ -419,6 +434,8 @@ export interface DriverItem {
   ssn_card_hash?:            string | null;
   proof_of_address_hash?:    string | null;
   other_document_hash?:      string | null;
+  /** Upload slots still empty, worked out by the API (Driver::getMissingDocuments). */
+  missing_documents?:        string[];
 }
 
 export async function apiListTrucks(): Promise<TruckItem[]> {
@@ -939,7 +956,8 @@ export interface LoadStopItem {
   hours_start?:    string | null;
   hours_end?:      string | null;
   scheduling_type?: string | null;
-  reference?:      string | null;
+  /** PO / BOL numbers, in the order they were entered. Empty when none. */
+  references?:     string[] | null;
   instructions?:   string | null;
   eta?:            string | null;  // ISO datetime
   pod_required?:   boolean | null;
@@ -1139,6 +1157,33 @@ export async function apiDeleteAttachment(
 export async function apiListLoads(): Promise<LoadItem[]> {
   const res = await apiProxy<{ outcome: string; data: PaginatedData<LoadItem> }>("load?count=200");
   return pageItems(res);
+}
+
+/**
+ * One bucket of GET /api/load/summary — see LoadRepository::summary().
+ * `revenue` and `rate_per_mile` are absent without `loads.view_rate`;
+ * `rate_per_mile` is null when nothing is both priced and routed.
+ */
+export interface LoadSummaryBucket {
+  loads:      number;
+  /** Loads that can carry revenue — everything but cancelled. */
+  countable:  number;
+  priced:     number;
+  revenue?:   string;
+  rated:      number;
+  rate_per_mile?: string | null;
+  /** Some of the rated miles are a straight-line estimate. */
+  estimated:  boolean;
+}
+
+export interface LoadSummary {
+  statuses: Record<string, LoadSummaryBucket>;
+  all:      LoadSummaryBucket | null;
+}
+
+export async function apiLoadSummary(): Promise<LoadSummary> {
+  const res = await apiProxy<{ outcome: string; data: LoadSummary }>("load/summary");
+  return res.data;
 }
 
 export async function apiDeleteLoad(id: number): Promise<void> {
@@ -1485,15 +1530,10 @@ export function apiWeather(
 // ─── Driver documents (per-slot file uploads) ────────────────────────────────
 
 /**
- * Slot identifiers matching DriverController::DOCUMENT_TYPE_SETTERS on the API.
+ * An upload slot on the driver record — one of `/api/data`'s
+ * driverDocumentTypes (the keys of Driver::DOCUMENT_HASHES).
  */
-export type DriverDocumentType =
-  | "license_front"
-  | "license_back"
-  | "medical_certificate"
-  | "ssn_card"
-  | "proof_of_address"
-  | "other";
+export type DriverDocumentType = string;
 
 export interface DriverDocumentResult {
   documentType: DriverDocumentType;
@@ -1990,12 +2030,23 @@ export interface ExpenseItem {
   external_id?: string;
   imported_at?: string;
   fuel_detail?: FuelDetailItem | null;
+  /** Driver pay only: what an "Other" pay type was, in the payer's words. */
+  pay_type_note?: string | null;
+  /** Driver pay only: the span a settlement covers (Y-m-d), not the day paid. */
+  pay_period_start?: string | null;
+  pay_period_end?: string | null;
   /**
    * Receipts, invoices and whatever else explains the charge. Replaced the
    * single `receipt_hash` pointer, which held one file and no metadata — so
    * "has paperwork" is now `documents.length`, not a non-null string.
    */
   documents?: AttachmentItem[] | null;
+  /**
+   * The paperwork filed against the maintenance visit that owns this row,
+   * read through from the record. Read-only here — it is managed on the
+   * Maintenance screen, and its files live under the `maintenance` scope.
+   */
+  maintenance_documents?: AttachmentItem[] | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -2159,6 +2210,8 @@ export interface RecurringExpenseItem {
   id: number;
   status: number;
   category: string;
+  /** Free-text label, only on an "other" bill — "Yard rent". */
+  subcategory?: string;
   vendor_name?: string;
   description?: string;
   amount?: string;

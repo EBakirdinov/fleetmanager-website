@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { AlertCircle, ArrowLeft, ChevronRight, Loader2, Plus } from "lucide-react";
 import { Btn } from "../lib/ui";
 import { captionCls } from "../lib/cells";
+import { useRefData } from "../lib/data";
 import {
   apiCreateLoad, apiAssignmentSuggestions, apiListBrokers, apiUploadAttachment, ApiError,
   type AssignmentSuggestionResponse, type BrokerItem,
@@ -76,10 +77,20 @@ export default function LoadAdd() {
   const [pins,  setPins]  = useState<Record<string, LoadMapPin | null>>({});
 
   const [equipmentForm, setEquipmentForm] = useState<EquipmentFormState>(emptyEquipmentForm());
-  const [rateCostForm,  setRateCostForm]  = useState<RateCostFormState>(emptyRateCostForm());
+  const { data: ref } = useRefData();
+  const [rateCostForm,  setRateCostForm]  = useState<RateCostFormState>(() => emptyRateCostForm(ref?.accessorialPresets));
   const [notesForm,     setNotesForm]     = useState<NotesFormState>(emptyNotesForm());
   const [brokerForm,    setBrokerForm]    = useState<BrokerFormState>(emptyBrokerForm());
   const [brokers,       setBrokers]       = useState<BrokerItem[]>([]);
+
+  // The preset lines come from /api/data. On a first visit it may land after
+  // the form was built, so lay the presets in then, ahead of any custom line.
+  useEffect(() => {
+    if (!ref) return;
+    setRateCostForm(f => f.lines.some(l => l.preset)
+      ? f
+      : { lines: [...emptyRateCostForm(ref.accessorialPresets).lines, ...f.lines] });
+  }, [ref]);
 
   // Assignment — backend-driven suggestions.
   const [selectedDriverId, setSelectedDriverId] = useState<string>("");

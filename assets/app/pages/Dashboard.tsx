@@ -11,6 +11,7 @@ import {
   type GOverlayCtor, type GOverlayInstance, type GoogleNamespace,
 } from "../lib/googleMaps";
 import { can } from "../lib/permissions";
+import { useRefData } from "../lib/data";
 import {
   DRIVER_STATUS_LABEL, DRIVER_STATUS_COLOR, DRIVER_STATUS_FALLBACK, driverIsDriving,
 } from "../lib/drivers";
@@ -333,6 +334,7 @@ function TruckListAside({ trucks, positions, loading, error, onFocus }: {
   onFocus: (t: TruckLocation) => void;
 }) {
   const navigate = useNavigate();
+  const { data: refData } = useRefData();
   const [search, setSearch] = useState("");
 
   const posByTruckId = useMemo(() => {
@@ -456,7 +458,7 @@ function TruckListAside({ trucks, positions, loading, error, onFocus }: {
                       <div className="truncate">{driver}</div>
                       {/* Suspended and on-leave drivers keep their truck, so the
                           name alone would read as though they were driving it. */}
-                      {hasDriver && !driverIsDriving(t.assigned_driver!.status) && (
+                      {hasDriver && !driverIsDriving(t.assigned_driver!.status, refData?.driverDrivingStatuses) && (
                         <StatusPill
                           label={DRIVER_STATUS_LABEL[t.assigned_driver!.status] ?? t.assigned_driver!.status}
                           color={DRIVER_STATUS_COLOR[t.assigned_driver!.status] ?? DRIVER_STATUS_FALLBACK}

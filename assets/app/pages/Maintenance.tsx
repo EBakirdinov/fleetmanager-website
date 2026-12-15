@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Wrench, AlertTriangle, CalendarClock, CircleDollarSign, Plus, Trash2, Pencil,
-  ChevronRight, Paperclip,
+  ChevronRight, ChevronDown,
 } from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, ActionsMenu, Modal, SlideDrawer, DrawerSection,
@@ -20,7 +20,7 @@ import {
 import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { useRefData } from "../lib/data";
-import DocumentTiles, { type StagedDocument } from "../components/DocumentTiles";
+import DocumentTiles, { AttachmentsCell, type StagedDocument } from "../components/DocumentTiles";
 import { formatDate } from "../lib/validators";
 import {
   serviceLabel, dueLabel, dueColor, maintenanceStateLabel,
@@ -78,6 +78,8 @@ export default function Maintenance() {
   const [openTruck,  setOpenTruck]  = useState<TruckItem | null>(null);
   const [completing, setCompleting] = useState<{ truck: TruckItem; due: MaintenanceDueItem } | null>(null);
   const [editing,    setEditing]    = useState<MaintenanceItem | null>(null);
+  /** The record whose detail drawer is open — a row click, not the ⋮ menu. */
+  const [viewing,    setViewing]    = useState<MaintenanceItem | null>(null);
 
   const [serviceType, setServiceType] = useState("");
   const [state,       setState]       = useState("");
@@ -157,6 +159,7 @@ export default function Maintenance() {
   // object does not remount it and half-typed edits survive.
   useEffect(() => {
     setEditing(prev => (prev ? records.find(r => r.id === prev.id) ?? prev : prev));
+    setViewing(prev => (prev ? records.find(r => r.id === prev.id) ?? prev : prev));
   }, [records]);
 
   function showToast(ok: boolean, msg: string) {
@@ -177,6 +180,7 @@ export default function Maintenance() {
     if (!window.confirm("Delete this record? Its expense line will be retired too.")) return;
     try {
       await apiDeleteMaintenance(record.id);
+      setViewing(null);
       showToast(true, "Record deleted.");
       await loadData();
     } catch (e) {
@@ -316,7 +320,7 @@ export default function Maintenance() {
         ) : tab === "due" ? (
           <TrucksTable trucks={trucks} due={due} rollup={truckRows} onOpen={setOpenTruck} />
         ) : tab === "records" ? (
-          <RecordsTable rows={records} onEdit={setEditing} onDelete={handleDelete} canEdit={canEdit} />
+          <RecordsTable rows={records} onOpen={setViewing} onEdit={setEditing} onDelete={handleDelete} canEdit={canEdit} />
         ) : tab === "schedules" ? (
           <SchedulesTable rows={schedules} onDelete={handleDeleteSchedule} />
         ) : (
@@ -331,6 +335,18 @@ export default function Maintenance() {
           schedules={schedules.filter((s) => s.truck?.id === openTruck.id)}
           onComplete={(d) => setCompleting({ truck: openTruck, due: d })}
           onClose={() => setOpenTruck(null)}
+        />
+      )}
+
+      {viewing && (
+        <RecordDrawer
+          record={viewing}
+          canAttach={can(user, "maintenance.upload_documents")}
+          documentTypes={ref?.maintenanceDocumentTypes ?? DOC_FALLBACK_TYPES}
+          onEdit={canEdit ? () => { setEditing(viewing); setViewing(null); } : undefined}
+          onDelete={() => handleDelete(viewing)}
+          onRefresh={loadData}
+          onClose={() => setViewing(null)}
         />
       )}
 
@@ -396,6 +412,9 @@ export default function Maintenance() {
  */
 function ServiceCell({ record }: { record: MaintenanceItem }) {
   const lines: MaintenanceLine[] = record.service_lines ?? [];
+  // A multi-repair visit starts collapsed so one long invoice doesn't
+  // stretch the table; the header toggles the breakdown.
+  const [expanded, setExpanded] = useState(false);
 
   if (lines.length <= 1) {
     const only = lines[0];
@@ -416,8 +435,20 @@ function ServiceCell({ record }: { record: MaintenanceItem }) {
 
   return (
     <div className="flex flex-col gap-1">
-      <div className="text-[11px] font-mono text-muted-foreground">{lines.length} repairs</div>
-      {lines.map((line) => (
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        title={expanded ? "Hide repairs" : "Show repairs"}
+        className="self-start inline-flex items-center gap-1 text-[11px] font-mono text-muted-foreground hover:text-foreground transition-colors"
+      >
+        {lines.length} repairs
+        <ChevronDown
+          className={`w-3.5 h-3.5 transition-transform ${expanded ? "rotate-180" : ""}`}
+          aria-hidden
+        />
+      </button>
+      {expanded && lines.map((line) => (
         <div key={line.id} className="flex items-baseline gap-2">
           <span className="text-muted-foreground/40 text-[11px] font-mono">·</span>
           <div className="min-w-0 flex-1">
@@ -438,8 +469,9 @@ function ServiceCell({ record }: { record: MaintenanceItem }) {
   );
 }
 
-function RecordsTable({ rows, onEdit, onDelete, canEdit }: {
+function RecordsTable({ rows, onOpen, onEdit, onDelete, canEdit }: {
   rows: MaintenanceItem[];
+  onOpen: (r: MaintenanceItem) => void;
   onEdit: (r: MaintenanceItem) => void;
   onDelete: (r: MaintenanceItem) => void;
   canEdit: boolean;
@@ -458,7 +490,11 @@ function RecordsTable({ rows, onEdit, onDelete, canEdit }: {
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={r.id} className="border-b border-border/50 hover:bg-muted/40 transition-colors">
+            <tr
+              key={r.id}
+              onClick={() => onOpen(r)}
+              className="border-b border-border/50 hover:bg-muted/40 transition-colors cursor-pointer"
+            >
               <td className="px-3 py-2.5 text-xs font-mono text-foreground whitespace-nowrap">
                 {r.performed_on ? formatDate(r.performed_on) : r.scheduled_for ? `${formatDate(r.scheduled_for)} (planned)` : "—"}
               </td>
@@ -500,21 +536,16 @@ function RecordsTable({ rows, onEdit, onDelete, canEdit }: {
                 {/* The count rather than a bare clip: a shop visit routinely
                     carries an invoice and a photograph, and "how many" is the
                     question somebody chasing a warranty claim is asking. */}
-                {r.documents?.length
-                  ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-400">
-                      <Paperclip size={12} />
-                      {r.documents.length > 1 && (
-                        <span className="text-[11px] font-mono">{r.documents.length}</span>
-                      )}
-                    </span>
-                  )
-                  : <span className="text-[11px] text-muted-foreground/40">—</span>}
+                <AttachmentsCell
+                  files={(r.documents ?? []).map(doc => ({ scope: "maintenance" as const, doc }))}
+                  labels={DOC_LABELS}
+                />
               </td>
               <td className="px-3 py-2.5 whitespace-nowrap">
                 <StatusPill label={maintenanceStateLabel(r.state)} color={maintenanceStateColor(r.state)} />
               </td>
-              <td className="px-3 py-2.5">
+              {/* Opening the menu is not opening the record. */}
+              <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                 <ActionsMenu items={[
                   ...(canEdit ? [{ label: "Edit", onClick: () => onEdit(r), icon: Pencil }] : []),
                   { label: "Delete", onClick: () => onDelete(r), icon: Trash2, variant: "danger" as const },
@@ -935,11 +966,25 @@ function AddServiceModal({ serviceTypes, kinds, states, trucks, trailers, initia
     editing ? (editing.truck ? String(editing.truck.id) : "")
             : initial ? String(initial.truckId) : ""
   );
-  // No `initial` branch: a due line is always a truck's, because the due
-  // report is per truck.
-  const [trailerId,   setTrailerId]   = useState(
-    editing && editing.trailer ? String(editing.trailer.id) : ""
+  // A new visit starts with the trailer the truck is pulling, so recording
+  // service on a coupled tractor doesn't mean picking the trailer every time.
+  // It stays a dropdown: the work may have been done on a different trailer,
+  // or on none. Editing keeps whatever was saved.
+  function assignedTrailerOf(id: string): string {
+    const t = trucks.find((tr) => String(tr.id) === id)?.assigned_trailer;
+    return t ? String(t.id) : "";
+  }
+  const [trailerId,   setTrailerId]   = useState(() =>
+    editing ? (editing.trailer ? String(editing.trailer.id) : "")
+            : initial ? assignedTrailerOf(String(initial.truckId)) : ""
   );
+  // Picking a different truck on a new visit brings its trailer along. Not
+  // while editing: a correction to the truck shouldn't silently rewrite the
+  // trailer that was recorded.
+  function changeTruck(id: string) {
+    setTruckId(id);
+    if (!editing) setTrailerId(assignedTrailerOf(id));
+  }
   // One input for two columns. A visit has either a date it happened or a date
   // it is booked for, never both, and which one it is follows from the state —
   // so the field reads whichever is set and save() routes it back.
@@ -1099,13 +1144,21 @@ function AddServiceModal({ serviceTypes, kinds, states, trucks, trailers, initia
             visit is a real invoice, and the API records it against both
             rather than forcing the cost onto whichever one was typed. */}
         <DrawerFieldRow cols={3}>
-          <DrawerSelect label="Truck" value={truckId} onChange={setTruckId}>
+          <DrawerSelect label="Truck" value={truckId} onChange={changeTruck}>
             <option value="">Unassigned</option>
             {trucks.map((t) => <option key={t.id} value={String(t.id)}>{t.truck_number ?? `#${t.id}`}</option>)}
           </DrawerSelect>
           <DrawerSelect label="Trailer" value={trailerId} onChange={setTrailerId}>
             <option value="">Unassigned</option>
             {trailers.map((t) => <option key={t.id} value={String(t.id)}>{t.trailer_number ?? `#${t.id}`}</option>)}
+            {/* The assigned trailer may be missing from the list (inactive,
+                say); keep it selectable rather than showing a blank. */}
+            {trailerId && !trailers.some((t) => String(t.id) === trailerId) && (
+              <option value={trailerId}>
+                {trucks.find((tr) => String(tr.assigned_trailer?.id) === trailerId)?.assigned_trailer?.trailer_number
+                  ?? editing?.trailer?.trailer_number ?? `#${trailerId}`}
+              </option>
+            )}
           </DrawerSelect>
           <DrawerField
             label={state === "completed" ? "Performed on" : "Scheduled for"}
@@ -1243,6 +1296,105 @@ function AddServiceModal({ serviceTypes, kinds, states, trucks, trailers, initia
         </div>
       </div>
     </Modal>
+  );
+}
+
+// ─── Record drawer ───────────────────────────────────────────────────────────
+
+/**
+ * One visit, read at a glance from a row click — the Expenses arrangement:
+ * the details and the paperwork here, the full form behind "Edit details".
+ * Documents stay live so an invoice that turns up later can be filed without
+ * opening the form.
+ */
+function RecordDrawer({ record: r, canAttach, documentTypes, onEdit, onDelete, onRefresh, onClose }: {
+  record: MaintenanceItem;
+  canAttach: boolean;
+  documentTypes: string[];
+  /** Absent for a role without maintenance.edit. */
+  onEdit?: () => void;
+  onDelete: () => void;
+  onRefresh: () => void | Promise<void>;
+  onClose: () => void;
+}) {
+  const lines: MaintenanceLine[] = r.service_lines ?? [];
+  // A record the API answered without a breakdown still lists its one repair.
+  const shown: MaintenanceLine[] = lines.length ? lines
+    : [{ id: 0, sequence: 0, service_type: r.service_type, description: r.description }];
+  const date = r.performed_on ? formatDate(r.performed_on)
+    : r.scheduled_for ? `${formatDate(r.scheduled_for)} (planned)` : "—";
+
+  return (
+    <SlideDrawer
+      open
+      onClose={onClose}
+      title={lines.length > 1 ? `${lines.length} repairs` : serviceLabel(lines[0]?.service_type ?? r.service_type)}
+      badge={maintenanceStateLabel(r.state).toUpperCase()}
+      titleExtra={onEdit ? (
+        <Btn variant="outline" onClick={onEdit}>
+          <Pencil size={11} className="inline mr-1" />Edit details
+        </Btn>
+      ) : undefined}
+      onDelete={onDelete}
+    >
+      <DrawerSection title="Visit">
+        <DrawerFieldRow cols={3}>
+          <DrawerField label="Date" value={date} readOnly />
+          <DrawerField label="Kind" value={kindLabel(r.kind)} readOnly />
+          <DrawerField label="Odometer" value={num(r.odometer_miles) ? `${num(r.odometer_miles)} mi` : "—"} readOnly mono />
+        </DrawerFieldRow>
+        <DrawerFieldRow cols={2}>
+          <DrawerField label="Truck"   value={r.truck?.truck_number ?? "—"} readOnly />
+          <DrawerField label="Trailer" value={r.trailer?.trailer_number ?? "—"} readOnly />
+        </DrawerFieldRow>
+        <DrawerFieldRow cols={3}>
+          <DrawerField label="Vendor"       value={r.vendor_name ?? "—"} readOnly />
+          <DrawerField label="Work order #" value={r.work_order_number ?? "—"} readOnly mono />
+          <DrawerField label="Invoice #"    value={r.invoice_number ?? "—"} readOnly mono />
+        </DrawerFieldRow>
+      </DrawerSection>
+
+      <DrawerSection title="Services">
+        {shown.map((l) => (
+          <div key={l.id} className="flex items-baseline gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-mono text-foreground">{serviceLabel(l.service_type)}</div>
+              {l.description && <div className="text-[11px] text-muted-foreground">{l.description}</div>}
+            </div>
+            {money(l.cost) && <span className="text-xs font-mono text-muted-foreground">{money(l.cost)}</span>}
+          </div>
+        ))}
+        <div className="flex items-baseline justify-between border-t border-border pt-2">
+          <span className="text-xs font-mono text-muted-foreground">
+            {r.cost === undefined && r.estimated_cost !== undefined ? "Estimate" : "Total"}
+          </span>
+          <span className="text-xs font-mono font-semibold text-foreground">
+            {money(r.cost) ?? money(r.estimated_cost) ?? "—"}
+          </span>
+        </div>
+      </DrawerSection>
+
+      {r.notes && (
+        <DrawerSection title="Notes">
+          <p className="text-xs text-foreground whitespace-pre-wrap">{r.notes}</p>
+        </DrawerSection>
+      )}
+
+      <DrawerSection title="Documents">
+        <DocumentTiles
+          scope="maintenance"
+          mode="live"
+          cols={2}
+          types={documentTypes}
+          labels={DOC_LABELS}
+          hints={DOC_HINTS}
+          editable={canAttach}
+          parentId={r.id}
+          documents={r.documents ?? []}
+          onChanged={() => { void onRefresh(); }}
+        />
+      </DrawerSection>
+    </SlideDrawer>
   );
 }
 

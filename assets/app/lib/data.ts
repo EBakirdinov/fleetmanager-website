@@ -62,6 +62,18 @@ export interface RefData {
    * the API has no opinion about them — but the set is the API's.
    */
   loadDocumentTypes: string[];
+  /** Rate & cost blocks in ledger order — App\Entity\LoadAccessorial::CATEGORIES. */
+  accessorialCategories: string[];
+  /**
+   * Preset line type → the block it sits in, in display order —
+   * LoadAccessorial::PRESET_CATEGORIES. components/loads/accessorials.ts
+   * only adds the labels and tooltips.
+   */
+  accessorialPresets: Record<string, string>;
+  /** Equipment pickers. Free text on the load; these are the suggestions. */
+  loadTemperatures: string[];
+  loadCommodities: string[];
+  loadStrapsOptions: string[];
   /**
    * broker / shipper / 3pl, from App\Entity\Broker::TYPES. Served rather
    * than restated here for the same reason as the ledger's sets below —
@@ -78,6 +90,18 @@ export interface RefData {
   driverTypes: string[];
   driverPayTypes: string[];
   driverLicenseTypes: string[];
+  /** Driver::STATUSES — labels and colours are lib/drivers.ts's. */
+  driverStatuses: string[];
+  /** Driver::DRIVING_STATUSES: behind the wheel of the truck they hold. */
+  driverDrivingStatuses: string[];
+  /** Upload slots on the driver record. Rows carry `missing_documents`. */
+  driverDocumentTypes: string[];
+  /** Roles the Workers page may hand out, most privileged first — User::ASSIGNABLE_ROLES. */
+  assignableRoles: string[];
+  /** What a new worker gets when none is picked — User::DEFAULT_ROLE. */
+  defaultRole: string;
+  /** Roles only someone already holding them may grant — User::HOLDER_GRANTED_ROLES. */
+  holderGrantedRoles: string[];
   /**
    * The ledger's closed sets, served by the API rather than restated here.
    * App\Entity\Expense is the authority on what a valid category is; a copy

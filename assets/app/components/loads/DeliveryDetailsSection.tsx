@@ -4,10 +4,10 @@ import { apiGeocode, type GeocodeResult } from "../../lib/api";
 import { maskPhone } from "../../lib/masks";
 import AddressAutocomplete from "./AddressAutocomplete";
 import {
-  SectionCard, Row, Cell, TextCell, DateCell, TimeCell, TimeRangeCell,
+  SectionCard, Row, Cell, TextCell, MultiTextCell, DateCell, TimeCell, TimeRangeCell,
   TextareaCell, ChoiceCell,
 } from "../../lib/cells";
-import { RemoveStopButton } from "./PickupDetailsSection";
+import { RemoveStopButton, stopReferences } from "./PickupDetailsSection";
 import type { LoadMapPin } from "./LoadMap";
 
 /**
@@ -46,7 +46,8 @@ export interface DeliveryFormState {
   contactPerson: string;
   phone:         string;
   instructions:  string;
-  reference:     string;
+  /** One entry per Reference # box, empty boxes included. */
+  references:     string[];
   podRequired:   boolean;
   storeDc:       string;
   schedulingType: string; // "" | "fcfs" | "appointment"
@@ -58,7 +59,7 @@ export const emptyDeliveryForm = (): DeliveryFormState => ({
   windowStart: "", windowEnd: "",
   contactPerson: "",
   phone: "", instructions: "",
-  reference: "", podRequired: false,
+  references: [""], podRequired: false,
   storeDc: "", schedulingType: "",
 });
 
@@ -85,7 +86,7 @@ export function deliveryFormToStopPayload(f: DeliveryFormState): Record<string, 
     contactPerson:  f.contactPerson || null,
     phone:          f.phone         || null,
     instructions:   f.instructions  || null,
-    reference:      f.reference     || null,
+    references:     stopReferences(f.references),
     podRequired:    f.podRequired,
     storeDc:        f.storeDc       || null,
     schedulingType: f.schedulingType || null,
@@ -227,10 +228,10 @@ export default function DeliveryDetailsSection({
       </Row>
 
       <Row cols={3}>
-        <TextCell
-          label="Reference #" value={value.reference} mono icon={Hash}
+        <MultiTextCell
+          label="Reference #" values={value.references} mono icon={Hash}
           placeholder="PO / BOL number"
-          onChange={v => onChange({ reference: v })}
+          onChange={v => onChange({ references: v })}
         />
       </Row>
 

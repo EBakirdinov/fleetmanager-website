@@ -40,14 +40,15 @@ const router = createBrowserRouter([
       { index: true, element: <Navigate to="/dashboard" replace /> },
       // Gated on their permission module. These were open to anyone signed
       // in, which is what let a Dispatcher reach every page in the app. The
-      // editor routes ask for "manage" rather than mere visibility, so a
-      // view-only user cannot open a form they are unable to submit.
+      // editor routes ask for the action they submit (loads.create) rather
+      // than mere visibility, so a view-only user cannot open a form they are
+      // unable to submit.
       { path: "dashboard", element: <RequirePermission module={MODULES.dashboard}><Dashboard /></RequirePermission> },
       { path: "trucks",    element: <RequirePermission module={MODULES.trucks}><Trucks /></RequirePermission>       },
       { path: "trailers",  element: <RequirePermission module={MODULES.trailers}><Trailers /></RequirePermission>   },
       { path: "drivers",   element: <RequirePermission module={MODULES.drivers}><Drivers /></RequirePermission>     },
       { path: "loads",     element: <RequirePermission module={MODULES.loads}><Loads /></RequirePermission>         },
-      { path: "loads/new", element: <RequirePermission module={MODULES.loads} level="manage"><LoadAdd /></RequirePermission>  },
+      { path: "loads/new", element: <RequirePermission module={MODULES.loads} action="create"><LoadAdd /></RequirePermission>  },
       { path: "loads/:id", element: <RequirePermission module={MODULES.loads}><LoadEdit /></RequirePermission>      },
       { path: "brokers",     element: <RequirePermission module={MODULES.brokers}><Brokers /></RequirePermission>         },
       { path: "expenses",    element: <RequirePermission module={MODULES.expenses}><Expenses /></RequirePermission>       },

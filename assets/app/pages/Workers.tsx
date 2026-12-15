@@ -9,7 +9,8 @@ import {
   apiResetWorkerPassword, ApiError, type WorkerItem,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { ROLE_MAP, ASSIGNABLE_ROLES, DEFAULT_ROLE, WORKER_ADMIN_ROLES, isLegacyRole, primaryRole } from "../lib/roles";
+import { ROLE_MAP, WORKER_ADMIN_ROLES, isLegacyRole, primaryRole } from "../lib/roles";
+import { useRefData } from "../lib/data";
 import { validateRequired, validateEmail, validatePhone, combineValidators } from "../lib/validators";
 import { maskPhone } from "../lib/masks";
 import { can } from "../lib/permissions";
@@ -32,19 +33,20 @@ interface WorkerForm {
   confirmPassword: string;
 }
 
-const emptyForm = (): WorkerForm => ({
+/** `defaultRole` is `/api/data`'s — User::DEFAULT_ROLE. */
+const emptyForm = (defaultRole: string): WorkerForm => ({
   firstName: "", lastName: "", email: "", phone: "", address: "",
-  role: DEFAULT_ROLE, mode: "invite", password: "", confirmPassword: "",
+  role: defaultRole, mode: "invite", password: "", confirmPassword: "",
 });
 
-function formFromItem(w: WorkerItem): WorkerForm {
+function formFromItem(w: WorkerItem, defaultRole: string): WorkerForm {
   return {
     firstName:       w.first_name ?? "",
     lastName:        w.last_name  ?? "",
     email:           w.email      ?? "",
     phone:           maskPhone(w.phone ?? ""),
     address:         w.address    ?? "",
-    role:            primaryRole(w.roles) ?? DEFAULT_ROLE,
+    role:            primaryRole(w.roles) ?? defaultRole,
     mode:            "invite",
     password:        "",
     confirmPassword: "",
@@ -97,10 +99,15 @@ const STATUS_LABEL: Record<number, string> = { 1: "Active", 0: "Disabled" };
 export default function Workers() {
   const { user: currentUser } = useAuth();
   const selfId = currentUser?.id != null ? Number(currentUser.id) : null;
-  // Role *rank*, not page access: who may hand out the Administrator role.
-  // Opening this page at all is a permission and is enforced on the route.
-  const canGrantAdministrator = (currentUser?.roles ?? []).includes("ROLE_OWNER")
-    || (currentUser?.roles ?? []).includes("ROLE_SUPER_ADMIN");
+  const { data: refData } = useRefData();
+  const assignable  = refData?.assignableRoles ?? [];
+  const defaultRole = refData?.defaultRole ?? "";
+  // Role *rank*, not page access: a holder-granted role (Administrator) is
+  // offered only to someone who already holds it. MemberController enforces
+  // the same list. Opening this page at all is a permission, on the route.
+  const myRoles = currentUser?.roles ?? [];
+  const canGrant = (role: string) => !(refData?.holderGrantedRoles ?? []).includes(role)
+    || myRoles.includes(role) || myRoles.includes("ROLE_SUPER_ADMIN");
 
   // Editing permissions is its own action, so a user granted users.view to see
   // the team does not thereby get to change what anyone can do.
@@ -117,7 +124,7 @@ export default function Workers() {
   const [saving,     setSaving]     = useState(false);
   const [busyId,     setBusyId]     = useState<number | null>(null);
   const [toast,      setToast]      = useState<{ ok: boolean; msg: string } | null>(null);
-  const [form,       setFormState]  = useState<WorkerForm>(emptyForm());
+  const [form,       setFormState]  = useState<WorkerForm>(() => emptyForm(defaultRole));
   const [errors,     setErrors]     = useState<Record<string, string | null>>({});
 
   // Password reset lives in its own drawer — it is a different action from
@@ -128,9 +135,9 @@ export default function Workers() {
   const [resetting,    setResetting]    = useState(false);
 
   useEffect(() => {
-    setFormState(selected ? formFromItem(selected) : emptyForm());
+    setFormState(selected ? formFromItem(selected, defaultRole) : emptyForm(defaultRole));
     setErrors({});
-  }, [selected]);
+  }, [selected, defaultRole]);
 
   async function loadData() {
     setLoading(true);
@@ -200,7 +207,7 @@ export default function Workers() {
       // role left untouched is also omitted — the API only accepts assignable
       // roles, and not sending it leaves the existing value alone.
       const editingSelf = drawerMode === "edit" && selected != null && selected.id === selfId;
-      if (!editingSelf && ASSIGNABLE_ROLES.includes(form.role)) payload.role = form.role;
+      if (!editingSelf && assignable.includes(form.role)) payload.role = form.role;
 
       if (drawerMode === "add") {
         payload.mode = form.mode;
@@ -277,16 +284,10 @@ export default function Workers() {
     }
   }, [items, filter]);
 
-  // An administrator can grant any role; anyone else can grant everything
-  // below Administrator.
   // A worker still on a retired role (User, Partner) keeps it as a visible option
   // so editing their profile doesn't silently reassign them.
-  const roleOptions = useMemo(() => {
-    const base = canGrantAdministrator
-      ? ASSIGNABLE_ROLES
-      : ASSIGNABLE_ROLES.filter(r => r !== "ROLE_OWNER");
-    return isLegacyRole(form.role) ? [form.role, ...base] : base;
-  }, [canGrantAdministrator, form.role]);
+  const roleOptions = assignable.filter(canGrant);
+  if (isLegacyRole(form.role, assignable)) roleOptions.unshift(form.role);
 
   const editingSelf = drawerMode === "edit" && selected != null && selected.id === selfId;
 
@@ -342,7 +343,8 @@ export default function Workers() {
                     return (
                       <tr
                         key={w.id}
-                        className={`border-b border-border/50 hover:bg-muted/40 transition-colors ${w.status === 0 ? "opacity-55" : ""}`}
+                        onClick={() => openEdit(w)}
+                        className={`border-b border-border/50 hover:bg-muted/40 transition-colors cursor-pointer ${w.status === 0 ? "opacity-55" : ""}`}
                       >
                         {/* Worker: initials + name, email below */}
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -393,7 +395,7 @@ export default function Workers() {
                           />
                         </td>
 
-                        <td className="px-3 py-2.5">
+                        <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                           <ActionsMenu items={[
                             { label: "Edit", onClick: () => openEdit(w), icon: Pencil },
                             { label: "Reset password", onClick: () => { setResetTarget(w); setResetPassword(""); setResetError(null); }, icon: KeyRound },
@@ -472,7 +474,7 @@ export default function Workers() {
               <Select label="Role" value={form.role} onChange={v => set("role", v)} required>
                 {roleOptions.map(r => (
                   <option key={r} value={r}>
-                    {ROLE_MAP[r].label}{isLegacyRole(r) ? " (retired)" : ""}
+                    {ROLE_MAP[r].label}{isLegacyRole(r, assignable) ? " (retired)" : ""}
                   </option>
                 ))}
               </Select>

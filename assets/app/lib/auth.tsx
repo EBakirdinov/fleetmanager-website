@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
 import { apiLogin, apiLogout, apiMe, apiRegister, type User } from "./api";
-import { atLeast, hasPermissions, isHidden, type Level } from "./permissions";
+import { atLeast, can, hasPermissions, isHidden, type Level } from "./permissions";
 
 type Status = "loading" | "authenticated" | "unauthenticated";
 
@@ -104,7 +104,11 @@ export function RequireRole({ roles, children }: { roles: string[]; children: Re
  *
  * `level` defaults to requiring only that the module is not hidden, matching
  * the sidebar: if you can see the link you can open the page. Pass a level to
- * demand more — e.g. level="manage" for an editor route.
+ * demand more. Prefer `action` for an editor route (e.g. action="create"):
+ * a role preset with any action added or removed resolves to level "custom",
+ * which ranks below "manage" even when the action the route needs is held —
+ * that is what bounced Dispatchers off /loads/new. `action` checks the same
+ * key the API's voter does.
  *
  * Bounces to the dashboard rather than the login page: the user is signed in,
  * they just cannot be here. The API refuses it independently; this only keeps
@@ -113,10 +117,13 @@ export function RequireRole({ roles, children }: { roles: string[]; children: Re
 export function RequirePermission({
   module,
   level,
+  action,
   children,
 }: {
   module: string;
   level?: Level;
+  /** An action key without the module prefix, e.g. "create" for loads.create. */
+  action?: string;
   children: ReactNode;
 }) {
   const { user, status } = useAuth();
@@ -139,7 +146,9 @@ export function RequirePermission({
     );
   }
 
-  const allowed = level ? atLeast(user, module, level) : !isHidden(user, module);
+  const allowed = action
+    ? can(user, module, action)
+    : level ? atLeast(user, module, level) : !isHidden(user, module);
   if (!allowed) return <Navigate to="/dashboard" replace />;
 
   return <>{children}</>;

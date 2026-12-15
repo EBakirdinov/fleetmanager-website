@@ -8,7 +8,7 @@ import {
   KpiCard, StatusPill, Btn, ActionsMenu,
 } from "../lib/ui";
 import {
-  apiListLoads, apiDeleteLoad, ApiError, type LoadItem,
+  apiListLoads, apiLoadSummary, apiDeleteLoad, ApiError, type LoadItem, type LoadSummary,
 } from "../lib/api";
 import { formatDate } from "../lib/validators";
 import {
@@ -152,63 +152,11 @@ function RpmCell({ load }: { load: LoadItem }) {
   );
 }
 
-/**
- * What the Total Revenue and Avg. RPM tiles report, over whichever loads the
- * status chips currently show — so the tiles summarise the table beneath them
- * rather than a different set of loads.
- *
- * Cancelled loads are left out of both figures, the exclusion
- * LoadRepository::brokerRollup() already applies server-side: a cancelled
- * load's rate is money the company never earned. They have no chip of their
- * own, so this only ever subtracts from the "all" view.
- *
- * RPM is weighted — total revenue over total miles, not the mean of the
- * per-load figures — which is how the API computes `rate_per_mile`. Its
- * numerator counts only loads that also carry miles: folding in a priced but
- * unrouted load would add revenue with no distance under it and inflate the
- * rate for the whole fleet.
- *
- * `countable` is what the tiles are honest about themselves with. Both figures
- * have real gaps — a load nobody has priced, a load nobody has routed — and a
- * headline that silently averages over a fraction of the fleet is worse than
- * one that says which fraction.
- */
-function revenueStats(loads: LoadItem[]) {
-  let countable = 0, revenue = 0, priced = 0;
-  let ratedRevenue = 0, ratedMiles = 0, rated = 0, estimated = false;
-
-  for (const l of loads) {
-    if (l.status === "cancelled") continue;
-    countable++;
-
-    const rate = l.rate;
-    if (rate === null || rate === undefined || rate <= 0) continue;
-    revenue += rate;
-    priced++;
-
-    const miles = l.total_miles;
-    if (miles === null || miles === undefined || miles <= 0) continue;
-    ratedRevenue += rate;
-    ratedMiles   += miles;
-    // Both halves, not just the miles — a load that has been routed but never
-    // priced contributes nothing to a rate per mile, so counting it here would
-    // name a bigger sample than the figure actually rests on.
-    rated++;
-    if (l.miles_source === "estimated") estimated = true;
-  }
-
-  return {
-    countable, revenue, priced, rated, estimated,
-    // rpm() already returns null rather than "$0.00" when either side is
-    // missing, which is exactly the distinction these tiles need.
-    avgRpm: rpm(ratedRevenue, ratedMiles),
-  };
-}
-
 export default function Loads() {
   const navigate = useNavigate();
 
   const [items,        setItems]        = useState<LoadItem[]>([]);
+  const [summary,      setSummary]      = useState<LoadSummary | null>(null);
   const [loading,      setLoading]      = useState(true);
   const [error,        setError]        = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -219,7 +167,9 @@ export default function Loads() {
     setLoading(true);
     setError(null);
     try {
-      setItems(await apiListLoads());
+      const [list, sum] = await Promise.all([apiListLoads(), apiLoadSummary()]);
+      setItems(list);
+      setSummary(sum);
     } catch {
       setError("Failed to load loads.");
     } finally {
@@ -255,28 +205,25 @@ export default function Loads() {
    * chip counting it would sit beside four that count work in progress.
    * Cancelled loads are still in "Total Loads" and still reachable there.
    */
-  const total     = items.length;
-  const booked    = items.filter(l => l.status === "booked").length;
-  const active    = items.filter(l => l.status === "active").length;
-  const delivered = items.filter(l => l.status === "delivered").length;
-  const completed = items.filter(l => l.status === "completed").length;
+  const total     = summary?.all?.loads ?? items.length;
+  const booked    = summary?.statuses.booked?.loads ?? 0;
+  const active    = summary?.statuses.active?.loads ?? 0;
+  const delivered = summary?.statuses.delivered?.loads ?? 0;
+  const completed = summary?.statuses.completed?.loads ?? 0;
 
   const filtered = statusFilter === "all"
     ? items
     : items.filter(l => l.status === statusFilter);
 
-  const stats = revenueStats(filtered);
-
   /**
-   * Whether the caller holds `loads.view_rate`, read off the payload rather
-   * than re-derived from their role: the API omits `rate` entirely without the
-   * permission, so a payload carrying no rate anywhere is the API's own answer.
-   *
-   * Asked of every load rather than of `filtered`, so the money tiles don't
-   * vanish when a chip happens to select only unpriced loads — that is a gap
-   * in the data, which the tiles report, not a loss of permission.
+   * The Total Revenue and Avg. RPM tiles, for whichever status the chips
+   * show, worked out by the API over every load rather than the page the
+   * table holds. See LoadRepository::summary() for what each count means.
+   * `revenue` is absent for a caller without loads.view_rate, which is what
+   * hides the money tiles.
    */
-  const hasRates = items.some(l => l.rate !== null && l.rate !== undefined);
+  const stats = statusFilter === "all" ? summary?.all : summary?.statuses[statusFilter];
+  const hasRates = stats?.revenue !== undefined;
 
   return (
     <div className="flex flex-col gap-4">
@@ -290,11 +237,11 @@ export default function Loads() {
         {/* Statistics, not filters, unlike the five beside them — no onClick,
             so the tiles are inert. Hidden outright from a caller without
             loads.view_rate, who has no rate to total. */}
-        {hasRates && (
+        {hasRates && stats && (
           <>
             <KpiCard
               label="Total Revenue"
-              value={stats.priced > 0 ? (money(String(stats.revenue)) ?? "—") : "—"}
+              value={stats.priced > 0 ? (money(stats.revenue) ?? "—") : "—"}
               sub={stats.priced === 0
                 ? "No priced loads"
                 : stats.priced < stats.countable
@@ -305,7 +252,7 @@ export default function Loads() {
             />
             <KpiCard
               label="Avg. RPM"
-              value={stats.avgRpm ?? "—"}
+              value={stats.rate_per_mile ? `$${stats.rate_per_mile}` : "—"}
               sub={stats.rated === 0
                 ? "No priced, routed loads"
                 : `from ${stats.rated} of ${stats.countable} loads${stats.estimated ? " · est." : ""}`}

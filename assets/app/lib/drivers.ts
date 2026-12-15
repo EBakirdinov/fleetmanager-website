@@ -1,9 +1,9 @@
 /**
  * The labels and colors for `Driver::STATUS_*`.
  *
- * Unlike the load lifecycle these are not served by `/api/data` — the API has
- * no `Driver::STATUSES` const, only `CURRENT_STATUSES` — so the set lives here.
- * Every lookup falls through to the raw value rather than rendering blank.
+ * The set is the API's — `/api/data` serves `Driver::STATUSES` as
+ * `driverStatuses` — and these are only how each one reads. Every lookup
+ * falls through to the raw value rather than rendering blank.
  *
  * The retention page keeps its own vocabulary on purpose: there a terminated
  * driver reads as "Past driver", which is the right word on a page about why
@@ -31,18 +31,14 @@ export const DRIVER_STATUS_FALLBACK = "#6b7e96";
 /**
  * Whether this driver should read as actually driving the truck they hold.
  *
- * `suspended` and `on_leave` are still employed — they stay in the API's
- * `CURRENT_STATUSES` and keep their truck, because a fortnight of leave must
- * not cost someone their assignment. But they are not driving, and a truck row
- * that shows only their name reads as though they were. Anywhere
- * `Truck.assignedDriver` is rendered, use this to decide whether the status
- * needs saying out loud.
- *
- * `terminated` and the `"0"` soft-delete marker shouldn't reach a truck row at
- * all — DriverManager and DriverController release the truck on the way out —
- * but they answer false here too, so a row that predates that fix still reads
- * correctly rather than silently.
+ * `drivingStatuses` is `/api/data`'s driverDrivingStatuses
+ * (Driver::DRIVING_STATUSES). A driver on leave or suspended keeps their
+ * truck but is not driving it, and a truck row that shows only their name
+ * reads as though they were — so anywhere `Truck.assignedDriver` is rendered,
+ * use this to decide whether the status needs saying out loud. Until the list
+ * arrives every driver reads as driving, so nothing is flagged on a guess.
  */
-export function driverIsDriving(status: string | null | undefined): boolean {
-  return status === "active" || status === "off_duty";
+export function driverIsDriving(status: string | null | undefined, drivingStatuses: string[] | undefined): boolean {
+  if (!drivingStatuses) return true;
+  return drivingStatuses.includes(status ?? "");
 }

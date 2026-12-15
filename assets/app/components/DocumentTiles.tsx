@@ -1,5 +1,6 @@
-import { useRef, useState, type ChangeEvent } from "react";
-import { Check, FileText, FileUp, Loader2, Plus, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
+import { Check, FileText, FileUp, Loader2, Paperclip, Plus, X } from "lucide-react";
 import { Cell, Row } from "../lib/cells";
 import { useRefData } from "../lib/data";
 import {
@@ -300,5 +301,123 @@ function DocSlot({ label, hint, files, editable, busy = false, onPick }: {
 
       <input ref={input} type="file" accept={ACCEPT} className="hidden" onChange={onChange} />
     </Cell>
+  );
+}
+
+// ─── List-row paperclip ──────────────────────────────────────────────────────
+
+/** A document plus the scope that says where its file lives. */
+export interface ScopedAttachment {
+  scope: AttachmentScope;
+  doc:   AttachmentItem;
+}
+
+/**
+ * The Docs cell of a list row, made to open what it counts.
+ *
+ * One file opens straight away in a new tab; several open a small list to
+ * pick from — either way nobody has to open the record to read its invoice.
+ * Clicks stop here, so a row that opens a drawer on click does not also open
+ * it underneath the file. The list is portalled for the same reason
+ * ActionsMenu's is: the tables scroll sideways, and overflow clips anything
+ * absolutely positioned inside them.
+ */
+export function AttachmentsCell({ files, labels = {} }: {
+  files: ScopedAttachment[];
+  /** Display names per document kind; anything missing is humanized. */
+  labels?: Record<string, string>;
+}) {
+  const { data: ref } = useRefData();
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const links = files.map(f => ({ ...f, href: attachmentUrl(ref?.imagesHost, f.scope, f.doc) }));
+
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return;
+    // Same zoom correction as ActionsMenu: <html> carries CSS zoom, and the
+    // fixed-position portal is scaled by it a second time.
+    const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+    const rect = buttonRef.current.getBoundingClientRect();
+    setPos({ top: (rect.bottom + 4) / zoom, left: rect.left / zoom });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    function onDoc(e: MouseEvent) {
+      const target = e.target as Node;
+      if (buttonRef.current?.contains(target) || listRef.current?.contains(target)) return;
+      close();
+    }
+    function onKey(e: KeyboardEvent) { if (e.key === "Escape") close(); }
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  if (!files.length) return <span className="text-[11px] text-muted-foreground/40">—</span>;
+
+  const clip = (
+    <>
+      <Paperclip size={12} />
+      {files.length > 1 && <span className="text-[11px] font-mono">{files.length}</span>}
+    </>
+  );
+  const clipCls = "inline-flex items-center gap-1 px-1 -mx-1 rounded text-emerald-400 hover:text-emerald-300 hover:bg-muted transition-colors";
+
+  // Events from the portal still bubble through React's tree, so stopping
+  // them on this wrapper keeps the list's clicks off the row too.
+  return (
+    <span onClick={e => e.stopPropagation()}>
+      {links.length === 1 && links[0].href ? (
+        <a href={links[0].href} target="_blank" rel="noopener noreferrer" title={`Open ${links[0].doc.original_name}`} className={clipCls}>
+          {clip}
+        </a>
+      ) : (
+        <button ref={buttonRef} type="button" onClick={() => setOpen(o => !o)} title="View documents" className={clipCls}>
+          {clip}
+        </button>
+      )}
+
+      {open && pos && createPortal(
+        <div
+          ref={listRef}
+          role="menu"
+          style={{ position: "fixed", top: pos.top, left: pos.left, minWidth: 220, maxWidth: 320 }}
+          className="bg-card border border-border rounded-md shadow-lg z-50 py-1"
+        >
+          {links.map(({ scope, doc, href }) => (
+            <a
+              key={`${scope}-${doc.id}`}
+              role="menuitem"
+              href={href ?? undefined}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setOpen(false)}
+              className={`flex items-start gap-2 px-3 py-1.5 transition-colors ${href ? "hover:bg-white/[0.04]" : "pointer-events-none opacity-50"}`}
+            >
+              <FileText size={11} className="text-muted-foreground mt-0.5 flex-shrink-0" />
+              <span className="min-w-0">
+                <span className="block text-xs font-mono text-primary truncate" title={doc.original_name}>{doc.original_name}</span>
+                <span className="block text-[10px] font-mono text-muted-foreground/70">
+                  {[humanizeType(doc.type, labels), sizeLabel(doc.size_bytes)].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+            </a>
+          ))}
+        </div>,
+        document.body
+      )}
+    </span>
   );
 }

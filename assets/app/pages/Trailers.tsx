@@ -7,7 +7,7 @@ import {
   DrawerTextarea as Textarea, DrawerCell, ActionsMenu, DrawerFileField,
 } from "../lib/ui";
 import {
-  apiListTrailers, apiCreateTrailer, apiUpdateTrailer, apiDeleteTrailer, ApiError, type TrailerItem,
+  apiListTrailers, apiCreateTrailer, apiUpdateTrailer, apiDeleteTrailer, ApiError, type TrailerItem, type InspectionState,
   apiListTrailerMakes, apiListTrailerModels, type MakeItem, type ModelItem,
   apiUploadTrailerInspection, apiDeleteTrailerInspection, documentUrl, type InspectionType,
   apiUploadTrailerRegistration, apiDeleteTrailerRegistration, vehicleDocumentUrl,
@@ -389,7 +389,7 @@ const maintenanceTrend = [
 
 /**
  * Federal (DOT annual) inspection summary shown under the last inspection
- * date. Interval is stored in months and falls back to the DOT annual 12
+ * date, as the API computes it: interval in months, falling back to the DOT annual 12
  * when unset; "Completed" means the last inspection landed within 7 days.
  *
  * Trailers only ever show the federal inspection on the main table — state
@@ -401,21 +401,15 @@ type InspectionStatus =
   | { kind: "overdue" }
   | { kind: "due"; months: number };
 
-const DAYS_PER_MONTH = 30.44;
-const FEDERAL_DEFAULT_MONTHS = 12;
+/** The API's inspection state, in the shape the table cells read. */
+function inspectionStatus(s: InspectionState | undefined): InspectionStatus {
+  if (!s) return { kind: "none" };
+  if (s.state === "due") return { kind: "due", months: s.months_left ?? 1 };
+  return { kind: s.state };
+}
 
 function federalInspectionStatus(t: TrailerItem): InspectionStatus {
-  if (!t.federal_inspection_date) return { kind: "none" };
-  const then = new Date(t.federal_inspection_date).getTime();
-  if (Number.isNaN(then)) return { kind: "none" };
-  const daysSince = (Date.now() - then) / (24 * 60 * 60 * 1000);
-  if (daysSince < 7) return { kind: "completed" };
-  const months = t.federal_inspection_interval && t.federal_inspection_interval > 0
-    ? t.federal_inspection_interval
-    : FEDERAL_DEFAULT_MONTHS;
-  const intervalDays = months * DAYS_PER_MONTH;
-  if (daysSince > intervalDays) return { kind: "overdue" };
-  return { kind: "due", months: Math.max(1, Math.ceil((intervalDays - daysSince) / DAYS_PER_MONTH)) };
+  return inspectionStatus(t.federal_inspection_state);
 }
 
 /** Amber inside 60 days, red once past — matches the expiry cues elsewhere. */
@@ -746,7 +740,7 @@ export default function Trailers() {
                   {filtered.map(t => {
                     const federalInsp = federalInspectionStatus(t);
                     return (
-                    <tr key={t.id} className="border-b border-border/50 hover:bg-muted/40 transition-colors">
+                    <tr key={t.id} onClick={() => openEdit(t)} className="border-b border-border/50 hover:bg-muted/40 transition-colors cursor-pointer">
                       <td className="px-3 py-2.5">
                         <span className="font-mono text-xs text-primary font-semibold">{t.trailer_number ?? `#${t.id}`}</span>
                       </td>
@@ -786,7 +780,7 @@ export default function Trailers() {
                         {federalInsp.kind === "due"       && <div className="text-[11px] font-mono text-muted-foreground mt-0.5">Due in {federalInsp.months} {federalInsp.months === 1 ? "month" : "months"}</div>}
                       </td>
 
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                         <ActionsMenu items={[
                           { label: "Edit",   onClick: () => openEdit(t),   icon: Pencil },
                           { label: "Delete", onClick: () => handleDelete(t), icon: Trash2, variant: "danger" },

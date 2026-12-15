@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { DollarSign, Info } from "lucide-react";
 import { Btn, Modal, Switch } from "../../lib/ui";
 import { SelectCell, TextCell, TextareaCell, cellLabelCls } from "../../lib/cells";
+import { useRefData } from "../../lib/data";
 import {
-  CATEGORY_OPTIONS, CUSTOM_NAME_SUGGESTIONS, NOTES_MAX,
+  CUSTOM_NAME_SUGGESTIONS, NOTES_MAX, categoryOptionLabel, isRevenue,
   type AccessorialCategory, type AccessorialLine,
 } from "./accessorials";
 
 /**
- * Add (or rename) a charge that is not one of the eleven named lines.
+ * Add (or rename) a charge that is not one of the preset lines.
  *
  * Everything this dialog produces is stored as a custom line — the preset
  * lines already have a row of their own on every load and are edited in
@@ -38,6 +39,7 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
   onClose: () => void;
   onSubmit: (draft: AccessorialDraft) => void;
 }) {
+  const { data: ref } = useRefData();
   const [category,   setCategory]   = useState<AccessorialCategory>("rate_addition");
   const [picked,     setPicked]     = useState("");
   const [customName, setCustomName] = useState("");
@@ -55,7 +57,7 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
     if (editing) {
       // A name that matches a suggestion comes back as that suggestion, so
       // reopening a line does not demote it to a free-text one.
-      const suggested = CUSTOM_NAME_SUGGESTIONS[editing.category].includes(editing.label);
+      const suggested = (CUSTOM_NAME_SUGGESTIONS[editing.category] ?? []).includes(editing.label);
       setCategory(editing.category);
       setPicked(suggested ? editing.label : OTHER);
       setCustomName(suggested ? "" : editing.label);
@@ -82,7 +84,7 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
     const next = v as AccessorialCategory;
     setCategory(next);
     setPicked("");
-    setIncludeInRateCon(next !== "cost");
+    setIncludeInRateCon(isRevenue(next));
   };
 
   // The custom name wins when it has anything in it — it is the more specific
@@ -92,7 +94,7 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
 
   // A cost is what the load takes out of your pocket; it is never itemised on
   // a rate confirmation, so there is no question to put to the user.
-  const rateConApplies = category !== "cost";
+  const rateConApplies = isRevenue(category);
 
   const submit = () => {
     if (!canSubmit) return;
@@ -115,8 +117,8 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
       }
     >
       <SelectCell label="Category" value={category} onChange={changeCategory} required>
-        {CATEGORY_OPTIONS.map(o => (
-          <option key={o.value} value={o.value}>{o.label}</option>
+        {(ref?.accessorialCategories ?? []).map(c => (
+          <option key={c} value={c}>{categoryOptionLabel(c)}</option>
         ))}
       </SelectCell>
 
@@ -127,7 +129,7 @@ export default function AddAccessorialModal({ open, editing, onClose, onSubmit }
         hint="Pick a common charge, or choose Other and name it yourself."
       >
         <option value="">Select accessorial type</option>
-        {CUSTOM_NAME_SUGGESTIONS[category].map(n => (
+        {(CUSTOM_NAME_SUGGESTIONS[category] ?? []).map(n => (
           <option key={n} value={n}>{n}</option>
         ))}
         <option value={OTHER}>Other…</option>

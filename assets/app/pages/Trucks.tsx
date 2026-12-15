@@ -10,7 +10,7 @@ import {
   ActionsMenu,
 } from "../lib/ui";
 import {
-  apiListTrucks, apiCreateTruck, apiUpdateTruck, apiDeleteTruck, ApiError, type TruckItem,
+  apiListTrucks, apiCreateTruck, apiUpdateTruck, apiDeleteTruck, ApiError, type TruckItem, type InspectionState,
   apiListTrailers, type TrailerItem,
   apiListTruckMakes, apiListTruckModels, type MakeItem, type ModelItem,
   apiUploadTruckImage, apiDeleteTruckImage, documentUrl,
@@ -375,13 +375,9 @@ const TRUCK_STATUS_LABEL: Record<number, string> = { 1: "Active", 0: "Inactive" 
 const TRUCK_STATUS_COLOR: Record<number, string> = { 1: "#10b981", 0: "#ef4444" };
 
 /**
- * Inspection status per doc — three-state summary shown below the last
- * inspection date. Interval is stored in months; "Overdue" uses the
- * configured interval (falling back to DOT annual = 12 months when unset)
- * and "Completed" follows option A (last date within 7 days). The middle
- * case shows the remaining time as a static reminder.
- *
- * Computed separately for federal (DOT annual default) and state.
+ * Inspection status per doc, federal and state. The API decides it (interval
+ * in months, federal defaulting to the DOT annual 12, "completed" inside 7
+ * days); this only maps it onto the cells below the last inspection date.
  */
 type InspectionStatus =
   | { kind: "none" }
@@ -389,29 +385,19 @@ type InspectionStatus =
   | { kind: "overdue" }
   | { kind: "due"; months: number };
 
-const DAYS_PER_MONTH = 30.44;
-const FEDERAL_DEFAULT_MONTHS = 12;
-
-function inspectionStatusFor(dateStr: string | null | undefined, intervalMonths: number | null | undefined, defaultMonths: number | null): InspectionStatus {
-  if (!dateStr) return { kind: "none" };
-  const then = new Date(dateStr).getTime();
-  if (Number.isNaN(then)) return { kind: "none" };
-  const daysSince = (Date.now() - then) / (24 * 60 * 60 * 1000);
-  if (daysSince < 7) return { kind: "completed" };
-  const months = intervalMonths && intervalMonths > 0 ? intervalMonths : defaultMonths;
-  if (!months || months <= 0) return { kind: "none" };
-  const intervalDays = months * DAYS_PER_MONTH;
-  if (daysSince > intervalDays) return { kind: "overdue" };
-  const monthsLeft = Math.max(1, Math.ceil((intervalDays - daysSince) / DAYS_PER_MONTH));
-  return { kind: "due", months: monthsLeft };
+/** The API's inspection state, in the shape the table cells read. */
+function inspectionStatus(s: InspectionState | undefined): InspectionStatus {
+  if (!s) return { kind: "none" };
+  if (s.state === "due") return { kind: "due", months: s.months_left ?? 1 };
+  return { kind: s.state };
 }
 
 function federalInspectionStatus(t: TruckItem): InspectionStatus {
-  return inspectionStatusFor(t.federal_inspection_date, t.federal_inspection_interval, FEDERAL_DEFAULT_MONTHS);
+  return inspectionStatus(t.federal_inspection_state);
 }
 
 function stateInspectionStatus(t: TruckItem): InspectionStatus {
-  return inspectionStatusFor(t.state_inspection_date, t.state_inspection_interval, null);
+  return inspectionStatus(t.state_inspection_state);
 }
 
 // ─── Page ────────────────────────────────────────────────────────────────────
@@ -789,7 +775,8 @@ export default function Trucks() {
                     return (
                       <tr
                         key={t.id}
-                        className="border-b border-border/50 transition-colors hover:bg-muted/40"
+                        onClick={() => openEdit(t)}
+                        className="border-b border-border/50 transition-colors hover:bg-muted/40 cursor-pointer"
                       >
                         {/* Truck: number bold, make/model/year below */}
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -808,7 +795,7 @@ export default function Trucks() {
                                 <div className="text-xs text-foreground">{driverName}</div>
                                 {/* Suspended and on-leave drivers keep their truck,
                                     so the name alone would read as driving it. */}
-                                {!driverIsDriving(t.assigned_driver!.status) && (
+                                {!driverIsDriving(t.assigned_driver!.status, refData?.driverDrivingStatuses) && (
                                   <div className="mt-0.5">
                                     <StatusPill
                                       label={DRIVER_STATUS_LABEL[t.assigned_driver!.status] ?? t.assigned_driver!.status}
@@ -875,7 +862,7 @@ export default function Trucks() {
                           {stateInsp.kind === "due"       && <div className="text-[11px] font-mono text-muted-foreground mt-0.5">Due in {stateInsp.months} {stateInsp.months === 1 ? "month" : "months"}</div>}
                         </td>
 
-                        <td className="px-3 py-2.5">
+                        <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                           <ActionsMenu items={[
                             { label: "Edit",   onClick: () => openEdit(t),   icon: Pencil },
                             { label: "Delete", onClick: () => handleDelete(t), icon: Trash2, variant: "danger" },

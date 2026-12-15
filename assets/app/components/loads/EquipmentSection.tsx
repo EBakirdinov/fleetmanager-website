@@ -28,24 +28,6 @@ import { SectionCard, Row, TextCell, SelectCell, SelectOtherCell, ChoiceCell } f
  * the commodity itself, not as the word "Other".
  */
 
-// ─── Local enums (small; not worth a round-trip to DataManager yet) ─────────
-
-const TEMPERATURE_OPTIONS = [
-  "N/A",
-  "Ambient",
-  "Refrigerated (33–40°F)",
-  "Frozen (<0°F)",
-  "Heated",
-];
-
-// "Other" is not listed: SelectOtherCell appends it as the typed branch.
-const COMMODITY_OPTIONS = [
-  "Food", "Beverages", "Electronics", "Machinery", "Building Materials",
-  "Chemicals", "Paper Products", "Automotive",
-];
-
-const STRAPS_OPTIONS = ["None", "Straps", "Load Bars", "Both"];
-
 // ─── Form state + payload adapter ────────────────────────────────────────────
 
 export interface EquipmentFormState {
@@ -121,7 +103,7 @@ export default function EquipmentSection({
           onChange={v => onChange({ temperature: v })}
         >
           <option value="">— Select —</option>
-          {TEMPERATURE_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
+          {(refData?.loadTemperatures ?? []).map(t => <option key={t} value={t}>{t}</option>)}
         </SelectCell>
       </Row>
 
@@ -138,7 +120,8 @@ export default function EquipmentSection({
         />
         <SelectOtherCell
           label="Commodity" value={value.commodity}
-          options={COMMODITY_OPTIONS}
+          // "Other" is not served: SelectOtherCell appends it as the typed branch.
+          options={refData?.loadCommodities ?? []}
           placeholder="Type the commodity…"
           maxLength={100}
           onChange={v => onChange({ commodity: v })}
@@ -151,7 +134,7 @@ export default function EquipmentSection({
           onChange={v => onChange({ strapsLoadBars: v })}
         >
           <option value="">— Select —</option>
-          {STRAPS_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
+          {(refData?.loadStrapsOptions ?? []).map(s => <option key={s} value={s}>{s}</option>)}
         </SelectCell>
         <ChoiceCell
           label="Hazmat" value={value.hazmat}

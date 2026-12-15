@@ -1,95 +1,85 @@
 import type { LoadAccessorialItem } from "../../lib/api";
 
 /**
- * The rate & cost breakdown's catalog and arithmetic.
+ * The rate & cost breakdown's presentation and arithmetic.
  *
- * Every figure in Section 6 is a line, and a line is either one of the eleven
- * presets below or something a dispatcher named themselves in the Add
- * Accessorial dialog. The server stores both as rows in `load_accessorial`;
- * this module is what turns those rows into a ledger and back.
+ * Every figure in Section 6 is a line, and a line is either one of the preset
+ * types or something a dispatcher named themselves in the Add Accessorial
+ * dialog. The server stores both as rows in `load_accessorial`; this module is
+ * what turns those rows into a ledger and back.
  *
- * The preset list mirrors the constants on App\Entity\LoadAccessorial, which
- * is the authority on which category a type belongs to. The labels, tooltips
- * and display order are ours — the API has no opinion about them, which is
- * why renaming a line here renames it on every load at once rather than only
- * on the ones created afterwards.
+ * Which presets exist, which block each sits in and the order of the blocks
+ * all come from `/api/data` (`accessorialPresets`, `accessorialCategories`),
+ * so App\Entity\LoadAccessorial is the only list. What lives here is only
+ * how they read: labels, tooltips, subtotal captions. An unknown key reads as
+ * a humanised version of itself, so a preset added server-side shows up
+ * without a change here.
  */
 
-export type AccessorialCategory =
-  | "rate_addition"
-  | "surcharge"
-  | "other_revenue"
-  | "cost";
+/** One of LoadAccessorial::CATEGORIES. A string because the set is the API's. */
+export type AccessorialCategory = string;
 
 export const CUSTOM_TYPE = "custom";
 
 /** How long a line's note may be — matches the column and the dialog counter. */
 export const NOTES_MAX = 250;
 
-export interface PresetDef {
-  type:     string;
-  category: AccessorialCategory;
+function humanise(key: string): string {
+  return key
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+interface PresetText {
   label:    string;
   /** Shown behind the ⓘ beside the label. Line Haul needs no explaining. */
   tooltip?: string;
 }
 
-export const ACCESSORIAL_CATALOG: PresetDef[] = [
-  {
-    type: "line_haul", category: "rate_addition",
-    label: "Line Haul Rate",
-  },
-  {
-    type: "stop_off", category: "rate_addition",
+const PRESET_TEXT: Record<string, PresetText> = {
+  line_haul: { label: "Line Haul Rate" },
+  stop_off: {
     label: "Stop-Off Pay",
     tooltip: "Paid per extra stop beyond the first pickup and the last delivery.",
   },
-  {
-    type: "detention", category: "rate_addition",
+  detention: {
     label: "Detention",
     tooltip: "Paid when the driver is held at a facility past the free time — usually after two hours.",
   },
-  {
-    type: "layover", category: "rate_addition",
+  layover: {
     label: "Layover",
     tooltip: "Paid when the driver has to wait overnight before loading or unloading.",
   },
-  {
-    type: "tonu", category: "rate_addition",
+  tonu: {
     label: "TONU / Cancellation",
     tooltip: "Truck Ordered Not Used — paid when a booked load is cancelled after the truck was dispatched.",
   },
-  {
-    type: "other_accessorial", category: "rate_addition",
+  other_accessorial: {
     label: "Other Accessorials",
     tooltip: "Lumper fees, driver assist, pallet exchange — anything else billed on top of the rate.",
   },
-  {
-    type: "fuel_surcharge", category: "surcharge",
+  fuel_surcharge: {
     label: "Fuel Surcharge",
     tooltip: "Additional charge covering fuel cost fluctuations. Some brokers price this as $ per loaded mile.",
   },
-  {
-    type: "tolls", category: "other_revenue",
+  tolls: {
     label: "Tolls",
     tooltip: "Road and bridge tolls billed back to the broker.",
   },
-  {
-    type: "other_revenue", category: "other_revenue",
+  other_revenue: {
     label: "Other Revenue",
     tooltip: "Anything earned on this load that is neither part of the rate nor a surcharge.",
   },
-  {
-    type: "est_fuel", category: "cost",
+  est_fuel: {
     label: "Est. Fuel Cost",
-    tooltip: "What fuel for this run is expected to cost you. Suggested from the total miles until you type your own.",
+    tooltip: "What fuel for this run is expected to cost you.",
   },
-  {
-    type: "other_cost", category: "cost",
+  other_cost: {
     label: "Other Costs",
     tooltip: "Driver pay, tolls paid out, lumpers — everything else this load costs you to run.",
   },
-];
+};
 
 export interface GroupDef {
   category: AccessorialCategory;
@@ -104,20 +94,29 @@ export interface GroupDef {
   subtotal?: string;
 }
 
-export const ACCESSORIAL_GROUPS: GroupDef[] = [
-  { category: "rate_addition", label: "Rate additions (added to line haul)", subtotal: "Total (Rate Additions)" },
-  { category: "surcharge",     label: "Surcharges" },
-  { category: "other_revenue", label: "Other revenue" },
-  { category: "cost",          label: "Estimated costs", subtotal: "Estimated Cost" },
-];
+const GROUP_TEXT: Record<string, Omit<GroupDef, "category">> = {
+  rate_addition: { label: "Rate additions (added to line haul)", subtotal: "Total (Rate Additions)" },
+  surcharge:     { label: "Surcharges" },
+  other_revenue: { label: "Other revenue" },
+  cost:          { label: "Estimated costs", subtotal: "Estimated Cost" },
+};
 
-/** Category picker in the Add Accessorial dialog, in ledger order. */
-export const CATEGORY_OPTIONS: Array<{ value: AccessorialCategory; label: string }> = [
-  { value: "rate_addition", label: "Rate Addition (added to line haul)" },
-  { value: "surcharge",     label: "Surcharge" },
-  { value: "other_revenue", label: "Other Revenue" },
-  { value: "cost",          label: "Cost" },
-];
+/** The ledger's blocks, in the order the API serves the categories. */
+export function accessorialGroups(categories: string[]): GroupDef[] {
+  return categories.map(category => ({ category, ...(GROUP_TEXT[category] ?? { label: humanise(category) }) }));
+}
+
+/** What the Add Accessorial dialog's category picker calls each category. */
+const CATEGORY_OPTION_LABEL: Record<string, string> = {
+  rate_addition: "Rate Addition (added to line haul)",
+  surcharge:     "Surcharge",
+  other_revenue: "Other Revenue",
+  cost:          "Cost",
+};
+
+export function categoryOptionLabel(category: string): string {
+  return CATEGORY_OPTION_LABEL[category] ?? humanise(category);
+}
 
 /**
  * Common charges the Add Accessorial dialog offers per category.
@@ -128,11 +127,11 @@ export const CATEGORY_OPTIONS: Array<{ value: AccessorialCategory; label: string
  * dispatchers left to type it themselves produce "lumper", "Lumper fee" and
  * "LUMPER", and no report can add those together.
  *
- * Presets from the catalog above are deliberately absent: those already have
+ * The preset lines are deliberately absent: those already have
  * a line of their own on every load, and offering them here would be a second
  * Detention sitting underneath the first.
  */
-export const CUSTOM_NAME_SUGGESTIONS: Record<AccessorialCategory, string[]> = {
+export const CUSTOM_NAME_SUGGESTIONS: Record<string, string[]> = {
   rate_addition: [
     "Unloading / Lumper",
     "Driver Assist",
@@ -212,48 +211,43 @@ export function totalRevenue(lines: AccessorialLine[]): number {
 }
 
 export function totalCost(lines: AccessorialLine[]): number {
-  return lines.reduce((sum, l) => (l.category === "cost" ? sum + amountOf(l) : sum), 0);
-}
-
-/**
- * Whether the cost block is still untouched — no cost line carries a figure.
- *
- * Gates the Est. Fuel Cost suggestion. Checking the whole block rather than
- * that one line is what stops a load migrated from the old single
- * `estimated_cost` column (which lands in Other Costs) from silently gaining
- * a suggested fuel cost on top of the cost it already recorded.
- */
-export function costBlockIsEmpty(lines: AccessorialLine[]): boolean {
-  return !lines.some(l => l.category === "cost" && l.amount.trim() !== "");
+  return lines.reduce((sum, l) => (!isRevenue(l.category) ? sum + amountOf(l) : sum), 0);
 }
 
 // ─── API ↔ ledger ────────────────────────────────────────────────────────────
 
 /**
- * Build the ledger: every preset in catalog order, carrying whatever the
+ * Build the ledger: every preset in the API's order, carrying whatever the
  * server stored for it, followed by the custom lines.
  *
  * The presets are rendered whether or not a row exists for them — a load with
- * only a line haul rate stores one row, and the other ten lines still show at
- * $0.00 ready to be filled in. That is also how a twelfth preset added here
- * later appears on loads that predate it.
+ * only a line haul rate stores one row, and the other lines still show at
+ * $0.00 ready to be filled in. That is also how a preset added server-side
+ * appears on loads that predate it.
+ *
+ * `presets` is `/api/data`'s accessorialPresets. Until it has arrived only the
+ * custom lines are built; callers rebuild once it lands.
  */
-export function linesFromApi(items?: LoadAccessorialItem[] | null): AccessorialLine[] {
+export function linesFromApi(
+  items: LoadAccessorialItem[] | null | undefined,
+  presets: Record<string, string> | null | undefined,
+): AccessorialLine[] {
   const stored = items ?? [];
 
-  const presets = ACCESSORIAL_CATALOG.map(def => {
-    const row = stored.find(i => i.type === def.type);
+  const presetLines = Object.entries(presets ?? {}).map(([type, category]) => {
+    const row  = stored.find(i => i.type === type);
+    const text = PRESET_TEXT[type] ?? { label: humanise(type) };
 
     return {
-      key:      def.type,
+      key:      type,
       id:       row?.id,
-      type:     def.type,
-      category: def.category,
-      label:    def.label,
-      tooltip:  def.tooltip,
+      type,
+      category,
+      label:    text.label,
+      tooltip:  text.tooltip,
       amount:   row?.amount == null ? "" : String(row.amount),
       notes:    row?.notes ?? "",
-      includeInRateCon: row?.include_in_rate_confirmation ?? isRevenue(def.category),
+      includeInRateCon: row?.include_in_rate_confirmation ?? isRevenue(category),
       preset:   true,
     } as AccessorialLine;
   });
@@ -265,7 +259,7 @@ export function linesFromApi(items?: LoadAccessorialItem[] | null): AccessorialL
       key:      row.id === undefined ? nextCustomKey() : `custom-${row.id}`,
       id:       row.id,
       type:     CUSTOM_TYPE,
-      category: (row.category as AccessorialCategory) ?? "rate_addition",
+      category: row.category ?? "rate_addition",
       label:    row.custom_name || "Accessorial",
       // A custom line has no catalog blurb, so its note is what the ⓘ has to
       // say. Without this the note is visible right after it is added and
@@ -277,7 +271,7 @@ export function linesFromApi(items?: LoadAccessorialItem[] | null): AccessorialL
       preset:   false,
     } as AccessorialLine));
 
-  return [...presets, ...customs];
+  return [...presetLines, ...customs];
 }
 
 /**
@@ -290,7 +284,10 @@ export function linesFromApi(items?: LoadAccessorialItem[] | null): AccessorialL
  * deliberately added one and deleting it is a separate act.
  */
 export function linesToPayload(lines: AccessorialLine[]): Array<Record<string, unknown>> {
-  const ordered = ACCESSORIAL_GROUPS.flatMap(g => lines.filter(l => l.category === g.category));
+  // Block by block, in the order the blocks first appear — the presets lead
+  // the list in the API's order, so that is the ledger's order.
+  const categories = Array.from(new Set(lines.map(l => l.category)));
+  const ordered = categories.flatMap(c => lines.filter(l => l.category === c));
 
   return ordered
     .filter(l => !l.preset || l.amount.trim() !== "")

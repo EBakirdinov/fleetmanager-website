@@ -4,7 +4,7 @@ import { apiGeocode, type GeocodeResult } from "../../lib/api";
 import { maskPhone } from "../../lib/masks";
 import AddressAutocomplete from "./AddressAutocomplete";
 import {
-  SectionCard, Row, Cell, TextCell, DateCell, TimeCell, TimeRangeCell,
+  SectionCard, Row, Cell, TextCell, MultiTextCell, DateCell, TimeCell, TimeRangeCell,
   ChoiceCell, SECTION_LEAD_PX,
 } from "../../lib/cells";
 import type { LoadMapPin } from "./LoadMap";
@@ -45,7 +45,8 @@ export interface PickupFormState {
   hoursEnd:       string;
   phone:          string;
   schedulingType: string; // "" | "fcfs" | "appointment"
-  reference:      string;
+  /** One entry per Reference # box, empty boxes included. */
+  references:      string[];
 }
 
 export const emptyPickupForm = (): PickupFormState => ({
@@ -54,8 +55,13 @@ export const emptyPickupForm = (): PickupFormState => ({
   windowStart:  "",   windowEnd: "",
   contactPerson:"",   hoursStart: "",
   hoursEnd:     "",   phone: "",
-  schedulingType: "", reference: "",
+  schedulingType: "", references: [""],
 });
+
+/** Reference # boxes as the API takes them: trimmed, no blanks, no repeats. */
+export function stopReferences(boxes: string[]): string[] {
+  return boxes.map(b => b.trim()).filter((b, i, all) => b !== "" && all.indexOf(b) === i);
+}
 
 /**
  * Serialize local form state to the LoadStop payload shape the backend
@@ -87,7 +93,7 @@ export function pickupFormToStopPayload(f: PickupFormState): Record<string, unkn
     hoursEnd:        f.hoursEnd       || null,
     phone:           f.phone          || null,
     schedulingType:  f.schedulingType || null,
-    reference:       f.reference      || null,
+    references:      stopReferences(f.references),
   };
 }
 
@@ -226,10 +232,10 @@ export default function PickupDetailsSection({
           placeholder="(555) 123-4567"
           onChange={v => onChange({ phone: maskPhone(v) })}
         />
-        <TextCell
-          label="Reference #" value={value.reference} mono icon={Hash}
+        <MultiTextCell
+          label="Reference #" values={value.references} mono icon={Hash}
           placeholder="PO / BOL number"
-          onChange={v => onChange({ reference: v })}
+          onChange={v => onChange({ references: v })}
         />
       </Row>
     </SectionCard>

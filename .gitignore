@@ -24,3 +24,5 @@ yarn-error.log
 ###< symfony/webpack-encore-bundle ###
 
 *.md
+# Uploaded files: a symlink to the shared images root, as in fleetmanager-api/public
+/public/images

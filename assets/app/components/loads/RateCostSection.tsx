@@ -1,14 +1,15 @@
 import {
-  useEffect, useRef, useState,
+  useRef, useState,
   type ChangeEvent, type ReactNode,
 } from "react";
 import { ChevronDown, DollarSign, EyeOff, Info, Pencil, Plus, X } from "lucide-react";
 import { SECTION_LEAD_PX, SectionCard, captionCls, cellInputCls, useCellReadOnly } from "../../lib/cells";
 import AddAccessorialModal, { type AccessorialDraft } from "./AddAccessorialModal";
 import { ESTIMATED_NOTE } from "./routeSummary";
+import { useRefData } from "../../lib/data";
 import {
-  ACCESSORIAL_GROUPS, CUSTOM_TYPE,
-  costBlockIsEmpty, groupTotal, isRevenue,
+  accessorialGroups, CUSTOM_TYPE,
+  groupTotal, isRevenue,
   linesFromApi, linesToPayload, nextCustomKey, totalCost, totalRevenue,
   type AccessorialLine, type GroupDef,
 } from "./accessorials";
@@ -16,8 +17,8 @@ import {
 /**
  * Section 6 — Rate & Cost Breakdown, as a ledger of grouped lines.
  *
- * Every figure is a line, and a line is either one of the eleven presets in
- * the catalog or something a dispatcher added through the Add Accessorial
+ * Every figure is a line, and a line is either one of the API's preset
+ * lines or something a dispatcher added through the Add Accessorial
  * dialog. See accessorials.ts for the catalog and the arithmetic; this file
  * is the reading of it.
  *
@@ -36,14 +37,13 @@ import {
  * and its number.
  */
 
-/** Default suggestion for Est. Fuel Cost; move to a company setting later. */
-const COST_PER_MILE = 1.6;
-
 export interface RateCostFormState {
   lines: AccessorialLine[];
 }
 
-export const emptyRateCostForm = (): RateCostFormState => ({ lines: linesFromApi(null) });
+/** `presets` is `/api/data`'s accessorialPresets — see linesFromApi(). */
+export const emptyRateCostForm = (presets?: Record<string, string> | null): RateCostFormState =>
+  ({ lines: linesFromApi(null, presets) });
 
 export function rateCostFormToPayload(f: RateCostFormState): Record<string, unknown> {
   return { accessorialLines: linesToPayload(f.lines) };
@@ -58,11 +58,9 @@ export default function RateCostSection({
   onChange:   (patch: Partial<RateCostFormState>) => void;
   totalMiles?: number | null;
   /**
-   * How `totalMiles` was arrived at. Every per-mile figure here inherits its
-   * error: an `estimated` distance runs 15–25% under the real one, which
-   * understates the suggested fuel cost by the same margin and overstates
-   * all-in RPM by about a third — both in the flattering direction, which is
-   * the direction worth labelling.
+   * How `totalMiles` was arrived at. All-in RPM inherits its error: an
+   * `estimated` distance runs 15–25% under the real one, which overstates
+   * RPM by about a third — the flattering direction, so it is labelled.
    */
   milesSource?: "routed" | "estimated" | null;
   /**
@@ -81,40 +79,24 @@ export default function RateCostSection({
    */
   const atRest = useCellReadOnly();
 
-  const [costTouched, setCostTouched] = useState(false);
   const [dialogOpen,  setDialogOpen]  = useState(false);
   /** Set when the dialog was opened to change an existing custom line. */
   const [editingKey,  setEditingKey]  = useState<string | null>(null);
 
   const lines = value.lines;
+  const { data: ref } = useRefData();
+  const groups = accessorialGroups(ref?.accessorialCategories ?? []);
+  /** Total Revenue closes the last revenue block; Profit closes the sheet. */
+  const lastRevenue = [...groups].reverse().find(g => isRevenue(g.category))?.category;
+  const lastGroup   = groups[groups.length - 1]?.category;
 
   const patchLines = (next: AccessorialLine[]) => onChange({ lines: next });
 
-  const setAmount = (key: string, amount: string, category: AccessorialLine["category"]) => {
-    if (category === "cost") setCostTouched(true);
+  const setAmount = (key: string, amount: string) => {
     patchLines(lines.map(l => (l.key === key ? { ...l, amount } : l)));
   };
 
   const removeLine = (key: string) => patchLines(lines.filter(l => l.key !== key));
-
-  /**
-   * Est. Fuel Cost fills itself in from the routed miles until somebody
-   * types a cost of their own.
-   *
-   * Gated on the whole cost block being empty rather than on this one line:
-   * a load carried over from the single `estimated_cost` column lands its
-   * figure in Other Costs, and suggesting a fuel cost on top of that would
-   * quietly double the load's costs the first time the page was opened.
-   */
-  useEffect(() => {
-    if (atRest) return;
-    if (costTouched) return;
-    if (typeof totalMiles !== "number" || totalMiles <= 0) return;
-    if (!costBlockIsEmpty(lines)) return;
-
-    const suggested = (totalMiles * COST_PER_MILE).toFixed(2);
-    onChange({ lines: lines.map(l => (l.type === "est_fuel" ? { ...l, amount: suggested } : l)) });
-  }, [atRest, totalMiles, costTouched, lines, onChange]);
 
   const revenue = totalRevenue(lines);
   const cost    = totalCost(lines);
@@ -124,8 +106,6 @@ export default function RateCostSection({
   const milesKnown = typeof totalMiles === "number" && totalMiles > 0;
   /** All-in rate per mile — the one figure worth promoting into the header. */
   const allInRpm = milesKnown && revenue > 0 ? revenue / totalMiles! : null;
-
-  const suggestionShowing = !costTouched && milesKnown;
 
   const milesEstimated = milesSource === "estimated";
 
@@ -181,16 +161,13 @@ export default function RateCostSection({
         </>
       }
     >
-      {ACCESSORIAL_GROUPS.map(def => (
+      {groups.map(def => (
         <div key={def.category}>
           <Group
             def={def}
             atRest={atRest}
             lines={lines.filter(l => l.category === def.category)}
             subtotal={groupTotal(lines, def.category)}
-            suggestionShowing={suggestionShowing}
-            totalMiles={totalMiles}
-            milesEstimated={milesEstimated}
             onAmount={setAmount}
             onRemove={removeLine}
             onEdit={key => { setEditingKey(key); setDialogOpen(true); }}
@@ -198,10 +175,10 @@ export default function RateCostSection({
 
           {/* Revenue is settled once the last revenue block has been read;
               the whole sheet is settled once costs have. */}
-          {def.category === "other_revenue" && (
+          {def.category === lastRevenue && (
             <TotalBand label="Total Revenue" amount={revenue} tone="positive" />
           )}
-          {def.category === "cost" && (
+          {def.category === lastGroup && (
             <TotalBand
               label="Profit / Margin"
               amount={profit}
@@ -238,17 +215,13 @@ function draftToLine(d: AccessorialDraft): Omit<AccessorialLine, "key" | "preset
 // ─── Blocks ──────────────────────────────────────────────────────────────────
 
 function Group({
-  def, atRest, lines, subtotal, suggestionShowing, totalMiles, milesEstimated, onAmount, onRemove, onEdit,
+  def, atRest, lines, subtotal, onAmount, onRemove, onEdit,
 }: {
   def:      GroupDef;
   atRest:   boolean;
   lines:    AccessorialLine[];
   subtotal: number;
-  suggestionShowing: boolean;
-  totalMiles?: number | null;
-  /** `totalMiles` is a straight-line estimate, so the suggestion off it is low. */
-  milesEstimated?: boolean;
-  onAmount: (key: string, amount: string, category: AccessorialLine["category"]) => void;
+  onAmount: (key: string, amount: string) => void;
   onRemove: (key: string) => void;
   onEdit:   (key: string) => void;
 }) {
@@ -287,12 +260,6 @@ function Group({
               key={line.key}
               line={line}
               atRest={atRest}
-              subtitle={
-                line.type === "est_fuel" && suggestionShowing && typeof totalMiles === "number"
-                  ? `suggested at $${COST_PER_MILE.toFixed(2)}/mi × ${Math.round(totalMiles).toLocaleString()} mi${
-                      milesEstimated ? " (approx.)" : ""}`
-                  : null
-              }
               onAmount={onAmount}
               onRemove={onRemove}
               onEdit={onEdit}
@@ -302,7 +269,7 @@ function Group({
           {def.subtotal && (
             <div className="flex items-center justify-between gap-3 mx-[var(--cell-px)] py-2 border-t border-border">
               <span className="text-[length:var(--cell-fs)] font-semibold text-foreground">{def.subtotal}</span>
-              <Amount negative={def.category === "cost" && subtotal !== 0}>
+              <Amount negative={!isRevenue(def.category) && subtotal !== 0}>
                 <span>{formatFigure(Math.abs(subtotal))}</span>
               </Amount>
             </div>
@@ -313,11 +280,10 @@ function Group({
   );
 }
 
-function LineRow({ line, atRest, subtitle, onAmount, onRemove, onEdit }: {
+function LineRow({ line, atRest, onAmount, onRemove, onEdit }: {
   line:     AccessorialLine;
   atRest:   boolean;
-  subtitle: string | null;
-  onAmount: (key: string, amount: string, category: AccessorialLine["category"]) => void;
+  onAmount: (key: string, amount: string) => void;
   onRemove: (key: string) => void;
   onEdit:   (key: string) => void;
 }) {
@@ -372,18 +338,12 @@ function LineRow({ line, atRest, subtitle, onAmount, onRemove, onEdit }: {
           </span>
         )}
 
-        <Amount negative={line.category === "cost"} dim={line.amount.trim() === ""}>
+        <Amount negative={!isRevenue(line.category)} dim={line.amount.trim() === ""}>
           {atRest
             ? <span>{formatFigure(num(line.amount))}</span>
-            : <MoneyInput value={line.amount} onChange={v => onAmount(line.key, v, line.category)} />}
+            : <MoneyInput value={line.amount} onChange={v => onAmount(line.key, v)} />}
         </Amount>
       </div>
-
-      {subtitle && (
-        <div className="text-[length:var(--cell-hint-fs)] font-mono text-muted-foreground/75 text-right">
-          {subtitle}
-        </div>
-      )}
     </Wrapper>
   );
 }

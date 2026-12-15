@@ -231,10 +231,11 @@ function DriverFormFields({
         </Select>
         <Field label="Home Terminal" value={form.homeTerminal} onChange={v => set("homeTerminal", v)} />
         <Select label="Status" value={form.status} onChange={v => set("status", v)}>
-          <option value="active">Active</option>
-          <option value="off_duty">Off Duty</option>
-          <option value="on_leave">On Leave</option>
-          <option value="suspended">Suspended</option>
+          {/* Terminated is reached through the retention page's separation
+              flow, which records why the driver left — not picked here. */}
+          {(refData?.driverStatuses ?? ["active"]).filter(s => s !== "terminated").map(s => (
+            <option key={s} value={s}>{DRIVER_STATUS_LABEL[s] ?? s}</option>
+          ))}
         </Select>
       </DrawerSection>
 
@@ -302,18 +303,18 @@ function DriverFormFields({
 
 // ─── Document upload slots ───────────────────────────────────────────────────
 //
-// Mirrors DriverController::DOCUMENT_TYPE_SETTERS on the API. Rendered as one
-// DrawerFileField per entry inside the "Documents" section of the edit drawer.
-// Add a slot here to expose a new upload widget — no other UI change needed.
+// The slots are the API's — `/api/data` serves them as driverDocumentTypes —
+// and are rendered as one DrawerFileField each inside the "Documents" section
+// of the edit drawer. This only says what each one is called.
 
-const DOCUMENT_SLOTS: { type: DriverDocumentType; label: string; hint?: string }[] = [
-  { type: "license_front",       label: "License (Front)",     hint: "Photo or scan — JPG/PNG" },
-  { type: "license_back",        label: "License (Back)",      hint: "Photo or scan — JPG/PNG" },
-  { type: "medical_certificate", label: "Medical Certificate", hint: "Photo or scan — JPG/PNG" },
-  { type: "ssn_card",            label: "SSN Card",            hint: "Sensitive — stored securely" },
-  { type: "proof_of_address",    label: "Proof of Address",    hint: "Utility bill / lease agreement" },
-  { type: "other",               label: "Other Document" },
-];
+const DOCUMENT_TEXT: Record<string, { label: string; hint?: string }> = {
+  license_front:       { label: "License (Front)",     hint: "Photo or scan — JPG/PNG" },
+  license_back:        { label: "License (Back)",      hint: "Photo or scan — JPG/PNG" },
+  medical_certificate: { label: "Medical Certificate", hint: "Photo or scan — JPG/PNG" },
+  ssn_card:            { label: "SSN Card",            hint: "Sensitive — stored securely" },
+  proof_of_address:    { label: "Proof of Address",    hint: "Utility bill / lease agreement" },
+  other:               { label: "Other Document" },
+};
 
 // ─── Expiry helpers ──────────────────────────────────────────────────────────
 
@@ -341,24 +342,6 @@ const ENDORSEMENT_CELLS: { code: string; field: keyof DriverItem }[] = [
   { code: "S",   field: "endorsement_school" },
   { code: "X",   field: "endorsement_tank" },
 ];
-
-/**
- * All six document hashes on the Driver entity. Missing any of them → the
- * Documents cell shows "N Required" (amber). All present → "All up to date"
- * (emerald).
- */
-const REQUIRED_DOC_HASHES: (keyof DriverItem)[] = [
-  "license_front_hash",
-  "license_back_hash",
-  "medical_certificate_hash",
-  "ssn_card_hash",
-  "proof_of_address_hash",
-  "other_document_hash",
-];
-
-function missingDocCount(d: DriverItem): number {
-  return REQUIRED_DOC_HASHES.filter(k => !d[k]).length;
-}
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
@@ -658,11 +641,11 @@ export default function Drivers() {
                 </thead>
                 <tbody>
                   {filtered.map(d => {
-                    const missingDocs = missingDocCount(d);
+                    const missingDocs = d.missing_documents?.length ?? 0;
                     const medDays     = daysUntil(d.medical_cert_expiration_date);
                     const licDays     = daysUntil(d.license_expiration);
                     return (
-                      <tr key={d.id} className="border-b border-border/50 hover:bg-muted/40 transition-colors">
+                      <tr key={d.id} onClick={() => openEdit(d)} className="border-b border-border/50 hover:bg-muted/40 transition-colors cursor-pointer">
                         {/* Driver: initials-in-status-color + name, phone below */}
                         <td className="px-3 py-2.5 whitespace-nowrap">
                           <div className="flex items-center gap-2">
@@ -739,7 +722,7 @@ export default function Drivers() {
                           {d.years_of_experience != null ? `${d.years_of_experience} yr` : "—"}
                         </td>
 
-                        <td className="px-3 py-2.5">
+                        <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                           <ActionsMenu items={[
                             { label: "Edit",   onClick: () => openEdit(d),   icon: Pencil },
                             { label: "Delete", onClick: () => handleDelete(d), icon: Trash2, variant: "danger" },
@@ -782,15 +765,15 @@ export default function Drivers() {
           documentsSlot={drawerMode === "edit" && selected && (
             <DrawerSection title="Documents">
               <DrawerFieldRow cols={3}>
-                {DOCUMENT_SLOTS.map(slot => (
+                {(refData?.driverDocumentTypes ?? []).map(type => (
                   <DrawerFileField
-                    key={slot.type}
-                    label={slot.label}
-                    hint={slot.hint}
-                    imageUrl={documentUrl(imagesHost, "drivers", docHashes[slot.type], "full")}
-                    busy={docBusy === slot.type}
-                    onUpload={file => handleUploadDocument(slot.type, file)}
-                    onDelete={() => handleDeleteDocument(slot.type)}
+                    key={type}
+                    label={DOCUMENT_TEXT[type]?.label ?? type}
+                    hint={DOCUMENT_TEXT[type]?.hint}
+                    imageUrl={documentUrl(imagesHost, "drivers", docHashes[type], "full")}
+                    busy={docBusy === type}
+                    onUpload={file => handleUploadDocument(type, file)}
+                    onDelete={() => handleDeleteDocument(type)}
                   />
                 ))}
               </DrawerFieldRow>

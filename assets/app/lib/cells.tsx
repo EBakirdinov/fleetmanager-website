@@ -2,7 +2,7 @@ import {
   createContext, useContext, useEffect, useId, useRef, useState,
   type CSSProperties, type ElementType, type MouseEvent, type ReactNode, type Ref,
 } from "react";
-import { ArrowRight, Calendar, Check, ChevronDown, Clock, Loader2, Pencil, X } from "lucide-react";
+import { ArrowRight, Calendar, Check, ChevronDown, Clock, Loader2, Pencil, Plus, X } from "lucide-react";
 
 /**
  * Form kit — the app's shared language for data entry.
@@ -620,6 +620,85 @@ export function TextCell({
         }`}
       />
     </Cell>
+  );
+}
+
+/**
+ * A text field that can hold several values, one box each — a stop's
+ * Reference # list. The first box is always there; "+" by the label adds one
+ * under it and every extra box gets an "×". Empty boxes stay in local state
+ * so a box just added stays on screen; the payload drops them. At rest the
+ * values read as one line, "54901, 54902".
+ */
+export function MultiTextCell({ label, values, onChange, placeholder, icon: Icon, mono, max = 20 }: {
+  label:        string;
+  values:       string[];
+  onChange:     (values: string[]) => void;
+  placeholder?: string;
+  icon?:        ElementType;
+  mono?:        boolean;
+  max?:         number;
+}) {
+  const atRest = useReadOnly();
+  const boxes  = values.length > 0 ? values : [""];
+
+  if (atRest) {
+    return (
+      <Cell label={label} as="div">
+        <ReadValue mono={mono}>{boxes.map(v => v.trim()).filter(Boolean).join(", ")}</ReadValue>
+      </Cell>
+    );
+  }
+
+  const set = (i: number, v: string) => onChange(boxes.map((b, j) => (j === i ? v : b)));
+
+  return (
+    <div className="group/cell block min-w-0">
+      <div className="flex items-center justify-between mb-1.5">
+        <span className={cellLabelCls}>{label}</span>
+        <button
+          type="button"
+          onClick={() => onChange([...boxes, ""])}
+          disabled={boxes.length >= max}
+          aria-label={`Add another ${label}`}
+          title="Add another"
+          className="flex items-center justify-center w-5 h-5 rounded border border-border text-muted-foreground
+                     hover:text-foreground hover:border-muted-foreground/50 transition-colors cursor-pointer
+                     disabled:opacity-40 disabled:cursor-not-allowed
+                     focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+        >
+          <Plus size={12} />
+        </button>
+      </div>
+      <div className="flex flex-col gap-2">
+        {boxes.map((value, i) => (
+          <label key={i} className={`${fieldShellCls} cursor-text`}>
+            {Icon && <Icon size={14} className={fieldIconCls} />}
+            <input
+              type="text"
+              value={value}
+              placeholder={placeholder}
+              maxLength={255}
+              aria-label={i === 0 ? label : `${label} ${i + 1}`}
+              onChange={e => set(i, e.target.value)}
+              className={`${cellInputCls} flex-1 min-w-0 ${mono ? "font-mono" : ""}`}
+            />
+            {i > 0 && (
+              <button
+                type="button"
+                onClick={e => { e.preventDefault(); onChange(boxes.filter((_, j) => j !== i)); }}
+                aria-label={`Remove ${label} ${i + 1}`}
+                title="Remove"
+                className="flex-shrink-0 text-muted-foreground/60 hover:text-red-400 transition-colors cursor-pointer
+                           focus:outline-none focus-visible:text-red-400"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }
 
