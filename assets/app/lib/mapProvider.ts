@@ -11,6 +11,12 @@ import { apiGetIntegrationStatus, apiGetIntegrationConfig } from "./api";
 export interface ActiveMapProvider {
   slug:   string;   // e.g. "google_maps"
   apiKey: string;   // decrypted from integration config
+  /**
+   * The Street View toggle in Integrations. Absent means on, like the other
+   * capability checkboxes: a company that saved its key before the toggle
+   * existed never said no.
+   */
+  streetView: boolean;
 }
 
 /**
@@ -37,13 +43,13 @@ export function useMapProvider(): { provider: ActiveMapProvider | null; loading:
         );
         if (!mapDef) { if (!cancelled) { setProvider(null); setLoading(false); } return; }
 
-        const config = await apiGetIntegrationConfig<{ apiKey?: string }>(mapDef.slug);
+        const config = await apiGetIntegrationConfig<{ apiKey?: string; streetView?: boolean }>(mapDef.slug);
         if (cancelled) return;
 
         if (!config?.apiKey) {
           setProvider(null);
         } else {
-          setProvider({ slug: mapDef.slug, apiKey: config.apiKey });
+          setProvider({ slug: mapDef.slug, apiKey: config.apiKey, streetView: config.streetView !== false });
         }
         setLoading(false);
       } catch {

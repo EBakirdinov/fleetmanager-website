@@ -72,7 +72,7 @@ export default function LoadMap(props: LoadMapProps) {
     );
   }
   if (provider.slug === "google_maps") {
-    return <GoogleLoadMap apiKey={provider.apiKey} {...props} />;
+    return <GoogleLoadMap apiKey={provider.apiKey} streetView={provider.streetView} {...props} />;
   }
   return (
     <MapShell className={props.className}>
@@ -95,7 +95,7 @@ function MapShell({ className, children }: { className?: string; children: React
 
 // ─── Google Maps branch ──────────────────────────────────────────────────────
 
-function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyline, className }: LoadMapProps & { apiKey: string }) {
+function GoogleLoadMap({ apiKey, streetView = true, stops = [], truck, routePolyline, deadheadPolyline, className }: LoadMapProps & { apiKey: string; streetView?: boolean }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef       = useRef<GMap | null>(null);
   const markersRef   = useRef<Record<string, GMarker>>({});
@@ -119,14 +119,15 @@ function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyl
           center: USA_CENTER,
           zoom:   USA_ZOOM,
           // Everything off, then back on only what the design shows: a zoom
-          // pair, the expand button, and Street View — dragging the pegman
-          // onto a stop shows the facility from the road. Comes with the
-          // Maps JavaScript API; billed as Dynamic Street View only when a
-          // panorama is actually opened. Map-type and the rest stay off.
+          // pair, the expand button, and Street View unless the company
+          // switched it off in Integrations — dragging the pegman onto a
+          // stop shows the facility from the road. Comes with the Maps
+          // JavaScript API; billed as Dynamic Street View only when a
+          // panorama is actually opened.
           disableDefaultUI:  true,
           zoomControl:       true,
           fullscreenControl: true,
-          streetViewControl: true,
+          streetViewControl: streetView,
           // Map / Satellite switch, so a dispatcher can see the yard, the
           // dock doors and the truck entrance. "hybrid" keeps road and place
           // labels over the imagery. Top right, because the section chip
