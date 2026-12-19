@@ -45,6 +45,16 @@ export interface RouteKpis {
    * Null under the estimate — there was no provider to name.
    */
   provider:      string | null;
+
+  /**
+   * The loaded route's encoded shape for the map, or null when there is
+   * nothing measured to draw. Rides along in the KPI object so every page
+   * that spreads the KPIs into Section 1 hands the map its line for free.
+   */
+  routePolyline: string | null;
+
+  /** The deadhead leg's shape, drawn dashed. Null when it was estimated. */
+  deadheadPolyline: string | null;
 }
 
 /**
@@ -62,16 +72,22 @@ export const EMPTY_KPIS: RouteKpis = {
   emptyMiles: null, loadedMiles: null, totalMiles: null, totalDuration: null,
   etaToPickup: null, etaToDelivery: null,
   emptyShare: null, loadedShare: null, etaPickupAt: null, etaDeliveryAt: null,
-  source: null, provider: null,
+  source: null, provider: null, routePolyline: null, deadheadPolyline: null,
 };
 
 export function toRouteKpis(r: RouteSummary | null): RouteKpis {
   if (!r) return EMPTY_KPIS;
 
+  // The deadhead alone estimated while the loaded miles were routed. The
+  // strip's pin still names the provider, so these two cells carry the
+  // caveat themselves. When everything is estimated the pin already says so.
+  const deadheadOnlyEst = r.source === "routed" && r.empty_source === "estimated";
+  const est = deadheadOnlyEst ? " est." : "";
+
   return {
-    emptyMiles:    r.empty_miles == null ? null : formatMiles(r.empty_miles),
+    emptyMiles:    r.empty_miles == null ? null : formatMiles(r.empty_miles) + est,
     loadedMiles:   formatMiles(r.loaded_miles),
-    totalMiles:    formatMiles(r.total_miles),
+    totalMiles:    formatMiles(r.total_miles) + est,
     totalDuration: formatDuration(r.duration_sec),
     etaToPickup:   r.eta_pickup_sec == null ? null : formatDuration(r.eta_pickup_sec),
     etaToDelivery: formatDuration(r.eta_delivery_sec),
@@ -83,7 +99,19 @@ export function toRouteKpis(r: RouteSummary | null): RouteKpis {
 
     source:        r.source,
     provider:      r.provider ?? null,
+    routePolyline: r.polyline ?? null,
+    deadheadPolyline: r.empty_polyline ?? null,
   };
+}
+
+/**
+ * Whether the total — and every per-mile figure off it — is measured or
+ * approximate. Estimated when the loaded route was, and also when only the
+ * deadhead was: the total includes it.
+ */
+export function routeMilesSource(r: RouteSummary | null): RouteSummary["source"] | null {
+  if (!r) return null;
+  return r.source === "estimated" || r.empty_source === "estimated" ? "estimated" : r.source;
 }
 
 function formatMiles(mi: number): string {

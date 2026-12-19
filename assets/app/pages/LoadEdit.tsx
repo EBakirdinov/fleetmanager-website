@@ -40,7 +40,7 @@ import AdditionalInfoSection from "../components/loads/AdditionalInfoSection";
 import DocumentsSection from "../components/loads/DocumentsSection";
 import type { LoadMapPin } from "../components/loads/LoadMap";
 import { toWeatherPreview } from "../components/loads/weatherPreview";
-import { toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
+import { routeMilesSource, toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
 
 /**
  * Load control page — the detail view and the edit form in one.
@@ -295,7 +295,7 @@ export default function LoadEdit() {
               rate:       load.rate === null || load.rate === undefined ? null : Number(load.rate),
               loadedMiles: route?.loaded_miles ?? null,
               totalMiles:  route?.total_miles  ?? null,
-              milesSource: route?.source ?? null,
+              milesSource: routeMilesSource(route),
               driverName: assignedDriver,
             }}
           />
@@ -360,7 +360,7 @@ export default function LoadEdit() {
             <RateCostSection
               value={draft} onChange={patch} sectionNumber={6}
               totalMiles={route?.total_miles ?? null}
-              milesSource={route?.source ?? null}
+              milesSource={routeMilesSource(route)}
             />
           )}
         </EditableSection>
@@ -396,7 +396,7 @@ export default function LoadEdit() {
           origin:      load.origin,
           destination: load.destination,
           totalMiles:  route?.total_miles ?? null,
-          milesSource: route?.source ?? null,
+          milesSource: routeMilesSource(route),
           companyName: load.company?.name,
           createdAt:   load.created_at,
           updatedAt:   load.updated_at,

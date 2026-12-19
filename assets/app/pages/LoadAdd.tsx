@@ -27,7 +27,7 @@ import AssignmentSection from "../components/loads/AssignmentSection";
 import DocumentsSection, { type StagedDocument } from "../components/loads/DocumentsSection";
 import type { LoadMapPin, LoadMapStop } from "../components/loads/LoadMap";
 import { useStopsWeather } from "../components/loads/weatherPreview";
-import { toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
+import { routeMilesSource, toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
 import {
   addStop, canCreateLoad, canRemove, firstPickup, initialStops, lastDelivery,
   patchStopForm, removeStop, stopShortLabel, stopTitle, stopsToPayload,
@@ -448,7 +448,7 @@ export default function LoadAdd() {
           value={rateCostForm}
           onChange={patch => setRateCostForm(prev => ({ ...prev, ...patch }))}
           totalMiles={route?.total_miles ?? null}
-          milesSource={route?.source ?? null}
+          milesSource={routeMilesSource(route)}
         />
 
         <NotesSection

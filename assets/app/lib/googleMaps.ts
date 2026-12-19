@@ -66,16 +66,49 @@ export interface GMarkerCtor {
   }): GMarker;
 }
 
-/**
- * Directions, used only to draw the driven route as a line. Typed loosely —
- * we hand the result straight back to the renderer and never read into it.
- */
-export interface GDirectionsService {
-  route(request: object, callback: (result: unknown, status: string) => void): void;
-}
-export interface GDirectionsRenderer {
+/** A plain line on the map: the measured route, drawn from its polyline. */
+export interface GPolyline {
   setMap(m: GMap | null): void;
-  setDirections(result: unknown): void;
+}
+export interface GPolylineCtor {
+  new (opts: {
+    map?:           GMap;
+    path:           GLatLngLit[];
+    strokeColor?:   string;
+    strokeWeight?:  number;
+    strokeOpacity?: number;
+    clickable?:     boolean;
+    /** Repeated symbols along the line; how a dashed line is drawn. */
+    icons?:         { icon: object; offset?: string; repeat?: string }[];
+  }): GPolyline;
+}
+
+/**
+ * Google's encoded polyline format, as the Routes API returns it, decoded to
+ * points. Written out rather than loading the SDK's `geometry` library for
+ * one function: the format is a fixed, documented algorithm.
+ * https://developers.google.com/maps/documentation/utilities/polylinealgorithm
+ */
+export function decodePolyline(encoded: string): GLatLngLit[] {
+  const points: GLatLngLit[] = [];
+  let index = 0, lat = 0, lng = 0;
+
+  const next = (): number => {
+    let result = 0, shift = 0, b: number;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    return (result & 1) ? ~(result >> 1) : (result >> 1);
+  };
+
+  while (index < encoded.length) {
+    lat += next();
+    lng += next();
+    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return points;
 }
 
 export interface GoogleNamespace {
@@ -85,9 +118,7 @@ export interface GoogleNamespace {
     LatLngBounds: new () => GLatLngBounds;
     OverlayView:  GOverlayCtor;
     Marker:       GMarkerCtor;
-    /** Absent unless the Directions API is enabled on the key. */
-    DirectionsService?:  new () => GDirectionsService;
-    DirectionsRenderer?: new (opts: object) => GDirectionsRenderer;
+    Polyline:     GPolylineCtor;
   };
 }
 

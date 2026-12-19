@@ -1303,6 +1303,23 @@ export interface RouteSummary {
    * external was consulted, the distance was computed locally.
    */
   provider:          string | null;
+
+  /**
+   * How `empty_miles` alone was arrived at. The deadhead is routed as its
+   * own request, so it can be an estimate while the loaded miles were
+   * measured. Null when there is no deadhead. Optional because the API and
+   * the frontend deploy separately.
+   */
+  empty_source?:     "routed" | "estimated" | null;
+
+  /**
+   * The loaded route's shape as a Google encoded polyline, for the map to
+   * draw. Null under the estimate, absent from an API that predates it.
+   */
+  polyline?:         string | null;
+
+  /** The deadhead leg's shape, the same way. Null when it was estimated. */
+  empty_polyline?:   string | null;
 }
 
 

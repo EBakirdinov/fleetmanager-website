@@ -119,6 +119,12 @@ export interface BasicInfoSectionProps {
    * under the estimate — nothing answered, so there is nothing to credit.
    */
   provider?: string | null;
+
+  /** The measured route's encoded shape, drawn on the map. */
+  routePolyline?: string | null;
+
+  /** The deadhead leg's encoded shape, drawn dashed. */
+  deadheadPolyline?: string | null;
 }
 
 /** Compact weather bucket used by WeatherCard. Mirror of the backend shape. */
@@ -204,7 +210,7 @@ export default function BasicInfoSection(props: BasicInfoSectionProps) {
             <SectionNum n={1} />
             <span className="font-semibold text-foreground text-[length:var(--cell-title-fs)]">Route Overview</span>
           </div>
-          <LoadMap stops={stops} truck={props.truck} />
+          <LoadMap stops={stops} truck={props.truck} routePolyline={props.routePolyline} deadheadPolyline={props.deadheadPolyline} />
         </div>
 
         {/* Weather — one card per stop, so no two forecasts read as one.

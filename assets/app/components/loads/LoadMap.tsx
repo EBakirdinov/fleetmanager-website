@@ -5,7 +5,8 @@ import { Link } from "react-router";
 import {
   loadGoogleMapsScript, getGoogleNamespace,
   USA_CENTER, USA_ZOOM, DARK_MAP_STYLE, LIGHT_MAP_STYLE,
-  type GMap, type GMarker, type GLatLngLit, type GDirectionsRenderer,
+  decodePolyline,
+  type GMap, type GMarker, type GLatLngLit, type GPolyline,
 } from "../../lib/googleMaps";
 import { useMapProvider } from "../../lib/mapProvider";
 
@@ -37,6 +38,18 @@ export interface LoadMapProps {
   /** In travel order. Letters and the drawn route follow this order. */
   stops?:  LoadMapStop[];
   truck?:  LoadMapPin | null;
+  /**
+   * The measured route as a Google encoded polyline, from POST /api/route.
+   * Absent or null draws pins only — under the estimate, or while the
+   * route is still being asked for.
+   */
+  routePolyline?: string | null;
+  /**
+   * The deadhead leg (origin to first pickup), drawn dashed so the empty
+   * miles read apart from the loaded ones. Null when it was estimated:
+   * there is no road shape to draw, only a straight-line guess.
+   */
+  deadheadPolyline?: string | null;
   /** Height of the map area. Default fills the section (min 320px). */
   className?: string;
 }
@@ -82,11 +95,12 @@ function MapShell({ className, children }: { className?: string; children: React
 
 // ─── Google Maps branch ──────────────────────────────────────────────────────
 
-function GoogleLoadMap({ apiKey, stops = [], truck, className }: LoadMapProps & { apiKey: string }) {
+function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyline, className }: LoadMapProps & { apiKey: string }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef       = useRef<GMap | null>(null);
   const markersRef   = useRef<Record<string, GMarker>>({});
-  const routeRef     = useRef<GDirectionsRenderer | null>(null);
+  const routeRef     = useRef<GPolyline | null>(null);
+  const deadheadRef  = useRef<GPolyline | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -201,68 +215,76 @@ function GoogleLoadMap({ apiKey, stops = [], truck, className }: LoadMapProps & 
   /**
    * The driven route through the run, as a line.
    *
-   * Drawn client-side from the already-loaded Maps SDK rather than from our
-   * own route endpoint: Distance Matrix (what RoutingService calls) returns
-   * distance and duration but no geometry, so there is nothing on the server
-   * to draw. Stops between the ends go in as waypoints, so a multi-stop load
-   * traces the order it will actually be run in instead of a straight shot
-   * from first to last. Failures are silent by design — Directions is a
-   * separately enabled API, and a missing line is not worth an error over a
-   * map that still shows every pin.
+   * Drawn from the shape the server's Routes API call already returned with
+   * the miles, so the line and the KPI strip describe the same route and the
+   * line costs no request of its own. It used to come from the SDK's
+   * DirectionsService, which Google made Legacy in March 2025 and refuses on
+   * keys from newer Cloud projects — on those the map showed pins only.
    *
-   * The strip above the map is a separate question and still measures the
-   * loaded leg end to end; these waypoints change the drawing, not the miles.
+   * No polyline (an estimate, or the request still in flight) draws nothing:
+   * a missing line is not worth an error over a map that still shows every pin.
    */
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     const google = getGoogleNamespace();
-    const Service  = google?.maps.DirectionsService;
-    const Renderer = google?.maps.DirectionsRenderer;
 
-    const clear = () => {
+    routeRef.current?.setMap(null);
+    routeRef.current = null;
+
+    if (!routePolyline || !google?.maps.Polyline) return;
+    const path = decodePolyline(routePolyline);
+    if (path.length < 2) return;
+
+    routeRef.current = new google.maps.Polyline({
+      map:           mapRef.current,
+      path,
+      // Our own lettered pins already mark every call, and fitBounds above
+      // has already framed the run.
+      clickable:     false,
+      strokeColor:   "#2563eb",
+      strokeWeight:  4,
+      strokeOpacity: 0.9,
+    });
+
+    return () => {
       routeRef.current?.setMap(null);
       routeRef.current = null;
     };
+  }, [ready, routePolyline]);
 
-    if (stops.length < 2 || !Service || !Renderer) { clear(); return; }
+  /**
+   * The deadhead leg, dashed: an invisible stroke carrying a short dash
+   * symbol repeated along it, which is how the Maps SDK draws a dashed line.
+   * Same colour as the Deadhead cell's dot in the KPI strip.
+   */
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    const google = getGoogleNamespace();
 
-    const first = stops[0];
-    const last  = stops[stops.length - 1];
+    deadheadRef.current?.setMap(null);
+    deadheadRef.current = null;
 
-    let cancelled = false;
-    try {
-      new Service().route(
-        {
-          origin:      { lat: first.lat, lng: first.lng },
-          destination: { lat: last.lat,  lng: last.lng },
-          waypoints:   stops.slice(1, -1).map(s => ({
-            location: { lat: s.lat, lng: s.lng },
-            stopover: true,
-          })),
-          travelMode:  "DRIVING",
-        },
-        (result, status) => {
-          if (cancelled || status !== "OK" || !mapRef.current) return;
-          clear();
-          const renderer = new Renderer({
-            map: mapRef.current,
-            directions: result,
-            // Our own lettered pins already mark every call, and fitBounds
-            // above has already framed the run.
-            suppressMarkers:  true,
-            preserveViewport: true,
-            polylineOptions: { strokeColor: "#2563eb", strokeWeight: 4, strokeOpacity: 0.9 },
-          });
-          routeRef.current = renderer;
-        },
-      );
-    } catch {
-      clear();
-    }
+    if (!deadheadPolyline || !google?.maps.Polyline) return;
+    const path = decodePolyline(deadheadPolyline);
+    if (path.length < 2) return;
 
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, pinsKey]);
+    deadheadRef.current = new google.maps.Polyline({
+      map:           mapRef.current,
+      path,
+      clickable:     false,
+      strokeOpacity: 0,
+      icons: [{
+        icon:   { path: "M 0,-1 0,1", strokeColor: "#3b82f6", strokeOpacity: 0.9, strokeWeight: 3, scale: 3 },
+        offset: "0",
+        repeat: "14px",
+      }],
+    });
+
+    return () => {
+      deadheadRef.current?.setMap(null);
+      deadheadRef.current = null;
+    };
+  }, [ready, deadheadPolyline]);
 
   if (error) {
     return (
