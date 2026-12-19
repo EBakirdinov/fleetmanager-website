@@ -119,6 +119,9 @@ export interface GoogleNamespace {
     OverlayView:  GOverlayCtor;
     Marker:       GMarkerCtor;
     Polyline:     GPolylineCtor;
+    /** Enum objects, read only for the values the map options need. */
+    ControlPosition?:     Record<string, number>;
+    MapTypeControlStyle?: Record<string, number>;
   };
 }
 

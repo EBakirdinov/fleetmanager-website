@@ -100,7 +100,7 @@ function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyl
   const mapRef       = useRef<GMap | null>(null);
   const markersRef   = useRef<Record<string, GMarker>>({});
   const routeRef     = useRef<GPolyline | null>(null);
-  const deadheadRef  = useRef<GPolyline | null>(null);
+  const deadheadRef  = useRef<GPolyline[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -119,11 +119,25 @@ function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyl
           center: USA_CENTER,
           zoom:   USA_ZOOM,
           // Everything off, then back on only what the design shows: a zoom
-          // pair and the expand button. Street View, map-type and the rest
-          // have no job on a dispatch readout.
+          // pair, the expand button, and Street View — dragging the pegman
+          // onto a stop shows the facility from the road. Comes with the
+          // Maps JavaScript API; billed as Dynamic Street View only when a
+          // panorama is actually opened. Map-type and the rest stay off.
           disableDefaultUI:  true,
           zoomControl:       true,
           fullscreenControl: true,
+          streetViewControl: true,
+          // Map / Satellite switch, so a dispatcher can see the yard, the
+          // dock doors and the truck entrance. "hybrid" keeps road and place
+          // labels over the imagery. Top right, because the section chip
+          // sits top left. Satellite tiles are part of the same Dynamic Maps
+          // load — no extra API or charge.
+          mapTypeControl: true,
+          mapTypeControlOptions: {
+            mapTypeIds: ["roadmap", "hybrid"],
+            style:      google.maps.MapTypeControlStyle?.HORIZONTAL_BAR,
+            position:   google.maps.ControlPosition?.TOP_RIGHT,
+          },
           keyboardShortcuts: false,
           clickableIcons:    false,
           styles: isDark ? DARK_MAP_STYLE : LIGHT_MAP_STYLE,
@@ -255,35 +269,47 @@ function GoogleLoadMap({ apiKey, stops = [], truck, routePolyline, deadheadPolyl
   /**
    * The deadhead leg, dashed: an invisible stroke carrying a short dash
    * symbol repeated along it, which is how the Maps SDK draws a dashed line.
-   * Same colour as the Deadhead cell's dot in the KPI strip.
+   *
+   * Amber dashes over a soft dark casing. The casing is what keeps them
+   * readable on both map themes and over busy road networks; a lone grey or
+   * blue dash disappeared into the roads around it.
    */
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     const google = getGoogleNamespace();
 
-    deadheadRef.current?.setMap(null);
-    deadheadRef.current = null;
+    const clear = () => {
+      deadheadRef.current.forEach(l => l.setMap(null));
+      deadheadRef.current = [];
+    };
+    clear();
 
     if (!deadheadPolyline || !google?.maps.Polyline) return;
     const path = decodePolyline(deadheadPolyline);
     if (path.length < 2) return;
 
-    deadheadRef.current = new google.maps.Polyline({
+    const casing = new google.maps.Polyline({
+      map:           mapRef.current,
+      path,
+      clickable:     false,
+      strokeColor:   "#0f172a",
+      strokeOpacity: 0.45,
+      strokeWeight:  8,
+    });
+    const dashes = new google.maps.Polyline({
       map:           mapRef.current,
       path,
       clickable:     false,
       strokeOpacity: 0,
       icons: [{
-        icon:   { path: "M 0,-1 0,1", strokeColor: "#3b82f6", strokeOpacity: 0.9, strokeWeight: 3, scale: 3 },
+        icon:   { path: "M 0,-1 0,1", strokeColor: "#f59e0b", strokeOpacity: 1, strokeWeight: 4, scale: 4 },
         offset: "0",
-        repeat: "14px",
+        repeat: "18px",
       }],
     });
+    deadheadRef.current = [casing, dashes];
 
-    return () => {
-      deadheadRef.current?.setMap(null);
-      deadheadRef.current = null;
-    };
+    return clear;
   }, [ready, deadheadPolyline]);
 
   if (error) {
