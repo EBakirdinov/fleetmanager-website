@@ -14,8 +14,11 @@ import {
   apiUploadDriverDocument, apiDeleteDriverDocument, documentUrl,
   type DriverDocumentType,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { can, MODULES } from "../lib/permissions";
 import { useRefData } from "../lib/data";
 import { DRIVER_STATUS_LABEL, DRIVER_STATUS_COLOR } from "../lib/drivers";
+import { PAY_RATE_UNIT } from "../lib/driverPay";
 import {
   validateRequired, validateEmail, validatePhone, validateSSN, validateZip,
   validateFutureDate, validatePositiveInt, combineValidators, formatDate,
@@ -43,6 +46,7 @@ interface DriverForm {
   driverType: string;
   homeTerminal: string;
   payType: string;
+  payRate: string;
   licenseType: string;
   licenseNumber: string;
   licenseState: string;
@@ -67,7 +71,7 @@ interface DriverForm {
 const emptyForm = (): DriverForm => ({
   firstName: "", lastName: "", middleName: "", phone: "", email: "",
   dateOfBirth: "", ssn: "", address: "", city: "", state: "", zip: "",
-  driverNumber: "", hireDate: "", driverType: "", homeTerminal: "", payType: "",
+  driverNumber: "", hireDate: "", driverType: "", homeTerminal: "", payType: "", payRate: "",
   licenseType: "", licenseNumber: "", licenseState: "", licenseIssueDate: "", licenseExpiration: "",
   endorsementDoublesTriples: false, endorsementHazardous: false, endorsementTanker: false,
   endorsementPassenger: false, endorsementSchool: false, endorsementTank: false,
@@ -94,6 +98,7 @@ function formFromItem(d: DriverItem): DriverForm {
     driverType:                 d.driver_type                   ?? "",
     homeTerminal:               d.home_terminal                 ?? "",
     payType:                    d.pay_type                      ?? "",
+    payRate:                    d.pay_rate ? String(Number(d.pay_rate)) : "",
     licenseType:                d.license_type                  ?? "",
     licenseNumber:              d.license_number                ?? "",
     licenseState:               d.license_state                 ?? "",
@@ -130,6 +135,7 @@ const DRIVER_VALIDATORS: Partial<Record<string, (v: string) => string | null>> =
   licenseExpiration:         combineValidators(validateRequired, validateFutureDate),
   medicalCertExpirationDate: validateFutureDate,
   yearsOfExperience:         validatePositiveInt,
+  payRate:                   v => !v || /^\d{1,6}(\.\d{1,3})?$/.test(v) ? null : "Enter a number, up to 3 decimals",
 };
 
 function validateAllDriver(form: DriverForm): Record<string, string | null> {
@@ -144,13 +150,14 @@ function validateAllDriver(form: DriverForm): Record<string, string | null> {
       }
     }
   }
+  if (form.payType === "Percentage" && Number(form.payRate) > 100) errs.payRate = "Must be 100 or less";
   return errs;
 }
 
 // ─── Driver form component ───────────────────────────────────────────────────
 
 type StringField = "firstName"|"lastName"|"middleName"|"phone"|"email"|"dateOfBirth"|"ssn"|
-  "address"|"city"|"state"|"zip"|"driverNumber"|"hireDate"|"driverType"|"homeTerminal"|"payType"|
+  "address"|"city"|"state"|"zip"|"driverNumber"|"hireDate"|"driverType"|"homeTerminal"|"payType"|"payRate"|
   "licenseType"|"licenseNumber"|"licenseState"|"licenseIssueDate"|"licenseExpiration"|
   "medicalCertNumber"|"medicalCertIssueDate"|"medicalCertExpirationDate"|
   "yearsOfExperience"|"cdlSchool"|"notes"|"status"|"assignedTruckId";
@@ -167,13 +174,16 @@ function DriverFormFields({
   errors: Record<string, string | null>;
   onBlur: (k: StringField) => void;
   trucks: TruckItem[];
+  /** The Driver Portal login, under Personal Information. */
   /** Rendered as its own section by the parent (edit mode only). */
   documentsSlot?: ReactNode;
 }) {
   const { data: refData } = useRefData();
+  const { user } = useAuth();
+  const canSeePay    = can(user, "drivers.view_pay");
   const states       = refData?.states             ?? [];
   const driverTypes  = refData?.driverTypes        ?? ["Company", "Owner-Operator", "Lease"];
-  const payTypes     = refData?.driverPayTypes     ?? ["Per Mile", "Hourly", "Salary", "Percentage"];
+  const payTypes     = refData?.driverPayTypes     ?? Object.keys(PAY_RATE_UNIT);
   const licenseTypes = refData?.driverLicenseTypes ?? ["CDL-A", "CDL-B", "CDL-C", "Non-CDL"];
 
   return (
@@ -216,11 +226,20 @@ function DriverFormFields({
             <option value="">— Select —</option>
             {driverTypes.map(v => <option key={v} value={v}>{v}</option>)}
           </Select>
-          <Select label="Pay Type" value={form.payType} onChange={v => set("payType", v)}>
-            <option value="">— Select —</option>
-            {payTypes.map(v => <option key={v} value={v}>{v}</option>)}
-          </Select>
+          <Field label="Home Terminal" value={form.homeTerminal} onChange={v => set("homeTerminal", v)} />
         </DrawerFieldRow>
+        {canSeePay && (
+          <DrawerFieldRow>
+            {/* A rate only means something in its own unit, so a new type starts blank. */}
+            <Select label="Pay Type" value={form.payType} onChange={v => { set("payType", v); set("payRate", ""); }}>
+              <option value="">— Select —</option>
+              {payTypes.map(v => <option key={v} value={v}>{v}</option>)}
+            </Select>
+            <Field label={form.payType ? `Pay Rate (${PAY_RATE_UNIT[form.payType] ?? "$"})` : "Pay Rate"} value={form.payRate} mono
+              readOnly={!form.payType} hint={form.payType ? undefined : "Choose a pay type first"}
+              onChange={v => set("payRate", v)} onBlur={() => onBlur("payRate")} error={errors.payRate} />
+          </DrawerFieldRow>
+        )}
         <Select label="Assigned Truck" value={form.assignedTruckId} onChange={v => set("assignedTruckId", v)}>
           <option value="">— Unassigned —</option>
           {trucks.map(t => {
@@ -229,7 +248,6 @@ function DriverFormFields({
             return <option key={t.id} value={t.id}>{spec ? `${label} — ${spec}` : label}</option>;
           })}
         </Select>
-        <Field label="Home Terminal" value={form.homeTerminal} onChange={v => set("homeTerminal", v)} />
         <Select label="Status" value={form.status} onChange={v => set("status", v)}>
           {/* Terminated is reached through the retention page's separation
               flow, which records why the driver left — not picked here. */}
@@ -345,6 +363,8 @@ const ENDORSEMENT_CELLS: { code: string; field: keyof DriverItem }[] = [
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
+// ─── Driver Portal login ─────────────────────────────────────────────────────
+
 export default function Drivers() {
   const [items,        setItems]        = useState<DriverItem[]>([]);
   const [loading,      setLoading]      = useState(true);
@@ -367,6 +387,7 @@ export default function Drivers() {
   const [docBusy,      setDocBusy]      = useState<string | null>(null);
   const { data: refData } = useRefData();
   const imagesHost = refData?.imagesHost ?? "";
+  const { user } = useAuth();
 
   useEffect(() => {
     setFormState(selected ? formFromItem(selected) : emptyForm());
@@ -450,6 +471,8 @@ export default function Drivers() {
       showToast(false, `Please fix ${Object.keys(errs).length} validation error(s)`);
       return;
     }
+    if (selected?.email && !form.email.trim()
+      && !window.confirm("Remove this driver's email? If they use the Driver Portal, their login will be removed too.")) return;
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
@@ -468,7 +491,6 @@ export default function Drivers() {
         hireDate:                  form.hireDate                  || null,
         driverType:                form.driverType                || null,
         homeTerminal:              form.homeTerminal              || null,
-        payType:                   form.payType                   || null,
         licenseType:               form.licenseType               || null,
         licenseNumber:             form.licenseNumber             || null,
         licenseState:              form.licenseState              || null,
@@ -488,6 +510,8 @@ export default function Drivers() {
         notes:                     form.notes                     || null,
         status:                    form.status,
         assignedTruck:             form.assignedTruckId ? parseInt(form.assignedTruckId) : null,
+        // Left out for anyone who was not shown them, so a save cannot blank them.
+        ...(can(user, "drivers.view_pay") && { payType: form.payType || null, payRate: form.payRate || null }),
       };
       if (drawerMode === "add") {
         await apiCreateDriver(payload);

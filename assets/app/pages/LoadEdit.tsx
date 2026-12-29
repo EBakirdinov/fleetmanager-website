@@ -9,6 +9,8 @@ import {
 } from "../lib/api";
 import { driverLabel } from "../lib/loads";
 import { useRefData } from "../lib/data";
+import { useAuth } from "../lib/auth";
+import { isHidden, MODULES } from "../lib/permissions";
 
 import BasicInfoSection, {
   type WeatherPreview, type DeadheadOrigin,
@@ -38,6 +40,7 @@ import SendToDriverModal from "../components/loads/SendToDriverModal";
 import StatusTimeline from "../components/loads/StatusTimeline";
 import AdditionalInfoSection from "../components/loads/AdditionalInfoSection";
 import DocumentsSection from "../components/loads/DocumentsSection";
+import LoadDriverSection from "../components/driverInbox/LoadDriverSection";
 import type { LoadMapPin } from "../components/loads/LoadMap";
 import { toWeatherPreview } from "../components/loads/weatherPreview";
 import { routeMilesSource, toRouteKpis, useRouteSummary, useTruckPin } from "../components/loads/routeSummary";
@@ -69,6 +72,7 @@ import { routeMilesSource, toRouteKpis, useRouteSummary, useTruckPin } from "../
 export default function LoadEdit() {
   const { id }   = useParams<{ id?: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [load,    setLoad]    = useState<LoadItem | null>(null);
   const { data: ref } = useRefData();
@@ -389,9 +393,14 @@ export default function LoadEdit() {
         onChanged={refresh}
       />
 
-      {/* §9 — provenance, so it stays last. */}
+      {/* §9 — the Driver Portal side of the load: messages and reports. */}
+      {!isHidden(user, MODULES.drivers) && (
+        <LoadDriverSection sectionNumber={9} loadId={load.id} driverId={load.driver?.id ?? null} />
+      )}
+
+      {/* §10 — provenance, so it stays last. */}
       <AdditionalInfoSection
-        sectionNumber={9}
+        sectionNumber={10}
         value={{
           origin:      load.origin,
           destination: load.destination,

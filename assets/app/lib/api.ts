@@ -49,6 +49,8 @@ export interface User {
    * can()/levelOf() over touching this directly.
    */
   effectivePermissions?: EffectivePermissions | null;
+  /** Set only on a Driver Portal login: the driver record it belongs to. */
+  driverId?: number | null;
   [key: string]: unknown;
 }
 
@@ -72,6 +74,8 @@ export class ApiError extends Error {
  * email, a validation failure) was arriving as "Request failed (400)".
  */
 function errorMessage(body: unknown, status: number): string {
+  // nginx answers an oversized upload itself, with an HTML page.
+  if (status === 413 && typeof body !== "object") return "This file is too large to upload.";
   if (body && typeof body === "object") {
     for (const key of ["error", "message"] as const) {
       const value = (body as Record<string, unknown>)[key];
@@ -79,6 +83,15 @@ function errorMessage(body: unknown, status: number): string {
     }
   }
   return `Request failed (${status})`;
+}
+
+/** Fired when the proxy says nobody is signed in; AuthProvider re-checks. */
+export const SESSION_REFUSED = "session:refused";
+
+/** What to tell someone after a failed call, telling "no signal" apart from a refusal. */
+export function failureText(e: unknown, fallback: string): string {
+  if (e instanceof ApiError) return e.message;
+  return e instanceof TypeError ? "No connection. Try again when you have signal." : fallback;
 }
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -99,6 +112,7 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && path.startsWith("/api/proxy/")) window.dispatchEvent(new Event(SESSION_REFUSED));
     throw new ApiError(response.status, errorMessage(body, response.status), body);
   }
 
@@ -121,6 +135,16 @@ export async function apiLogin(email: string, password: string): Promise<User> {
     body: JSON.stringify({ email, password }),
   });
   return user;
+}
+
+/** Whose invite link this is. Throws when it is used up or expired. */
+export async function apiDriverInvite(token: string): Promise<{ email: string; first_name: string | null }> {
+  return apiJson("/api/session/driver-invite", { method: "POST", body: JSON.stringify({ token }) });
+}
+
+/** Set the password from an invite link. The driver is signed in after. */
+export async function apiAcceptDriverInvite(token: string, password: string): Promise<void> {
+  await apiJson("/api/session/driver-invite", { method: "POST", body: JSON.stringify({ token, password }) });
 }
 
 export async function apiRegister(email: string, password: string, companyName: string): Promise<User> {
@@ -161,9 +185,12 @@ async function apiUploadForm<T = unknown>(path: string, fd: FormData): Promise<T
   });
 
   const raw = await res.text();
-  const body = raw ? JSON.parse(raw) : null;
+  let body: unknown = null;
+  if (raw) {
+    try { body = JSON.parse(raw); } catch { body = raw; }
+  }
 
-  if (!res.ok) {
+  if (!res.ok || typeof body === "string") {
     throw new ApiError(res.status, errorMessage(body, res.status), body);
   }
 
@@ -407,6 +434,8 @@ export interface DriverItem {
   driver_type?: string | null;
   home_terminal?: string | null;
   pay_type?: string | null;
+  /** In the unit pay_type implies; absent without drivers.view_pay. */
+  pay_rate?: string | null;
   license_type?: string | null;
   license_number?: string | null;
   license_state?: string | null;
@@ -493,6 +522,482 @@ export async function apiUpdateDriver(id: number, data: Record<string, unknown>)
 
 export async function apiDeleteDriver(id: number): Promise<void> {
   await apiProxy<unknown>(`driver/${id}`, { method: "DELETE" });
+}
+
+/** A driver's Driver Portal login. Status 1 = active, 0 = disabled. */
+export interface DriverAccount {
+  id: number;
+  email: string;
+  status: number;
+  /** False until the driver opens the invite and chooses one. */
+  has_password: boolean;
+}
+
+/** A driver on Users & Access. `account` is absent when they have no login. */
+export interface DriverAccessItem {
+  id: number;
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+  account?: DriverAccount | null;
+}
+
+export async function apiListDriverAccounts(): Promise<DriverAccessItem[]> {
+  const res = await apiProxy<{ data?: DriverAccessItem[] | null }>("driver/accounts");
+  return res.data ?? [];
+}
+
+/**
+ * Email the driver a link to choose a password, creating the login if needed.
+ * `email` is saved on a driver who has none yet.
+ */
+export async function apiInviteDriver(id: number, email?: string): Promise<DriverAccount & { emailed: boolean; email_error?: string }> {
+  const res = await apiProxy<{ data: DriverAccount & { emailed: boolean; email_error?: string } }>(`driver/${id}/account/invite`, { method: "POST", body: JSON.stringify({ email }) });
+  return res.data;
+}
+
+/** Change a driver's email and the login that uses it. An empty one removes both. */
+export async function apiSetDriverEmail(id: number, email: string): Promise<void> {
+  await apiProxy<unknown>(`driver/${id}/account/email`, { method: "PUT", body: JSON.stringify({ email }) });
+}
+
+/** Switch a disabled login back on. */
+export async function apiEnableDriverAccount(id: number): Promise<DriverAccount | null> {
+  const res = await apiProxy<{ outcome: string; data: DriverAccount | null }>(`driver/${id}/account`, { method: "PUT" });
+  return res.data;
+}
+
+/** Disable the login, keeping it so it can be re-enabled. */
+export async function apiDisableDriverAccount(id: number): Promise<DriverAccount | null> {
+  const res = await apiProxy<{ outcome: string; data: DriverAccount | null }>(`driver/${id}/account`, { method: "DELETE" });
+  return res.data;
+}
+
+/** The signed-in driver's own record. Driver Portal only. */
+export async function apiDriverPortalMe(): Promise<DriverItem> {
+  const res = await apiProxy<{ outcome: string; data: DriverItem }>("driver-portal/me");
+  return res.data;
+}
+
+// ─── Driver Portal: loads ────────────────────────────────────────────────────
+
+/** A stop as the Driver Portal serves it. Times are "HH:MM", stamps ISO. */
+export interface PortalStop {
+  id: number;
+  type: "pickup" | "delivery" | string;
+  sequence: number;
+  facility_name?: string | null;
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zip?: string | null;
+  date?: string | null;
+  window_start?: string | null;
+  window_end?: string | null;
+  scheduling_type?: string | null;
+  contact_person?: string | null;
+  phone?: string | null;
+  references?: string[];
+  instructions?: string | null;
+  pod_required?: boolean | null;
+  latitude?: string | null;
+  longitude?: string | null;
+  arrived_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface PortalDocument {
+  id: number;
+  type: string;
+  file_hash: string;
+  extension: string;
+  original_name: string;
+  notes?: string | null;
+  stop_id?: number | null;
+  created_at?: string | null;
+}
+
+/** One row of a load's document checklist: every type a driver files, required or not. */
+export interface PortalChecklistItem {
+  type: string;
+  required: boolean;
+  count: number;
+}
+
+/**
+ * One of the driver's loads. The list carries the summary fields; the
+ * detail adds the optional ones (stops, documents, checklist, freight).
+ */
+export interface PortalLoad {
+  id: number;
+  reference_number?: string | null;
+  status: string;
+  accepted_at?: string | null;
+  delivered_at?: string | null;
+  origin?: string | null;
+  destination?: string | null;
+  pickup_date?: string | null;
+  delivery_date?: string | null;
+  stops_done: number;
+  stops_total: number;
+  next_stop?: PortalStop | null;
+  truck_number?: string | null;
+  trailer_number?: string | null;
+  /** Absent when the driver may not see rates. */
+  rate?: string | null;
+  stops?: PortalStop[];
+  commodity?: string | null;
+  weight_lbs?: number | null;
+  pallets_pieces?: string | null;
+  load_type?: string | null;
+  trailer_type?: string | null;
+  temperature?: string | null;
+  hazmat?: boolean | null;
+  seal_required?: boolean | null;
+  loaded_miles?: string | null;
+  empty_miles?: string | null;
+  total_miles?: string | null;
+  special_instructions?: string | null;
+  /** The dispatcher's number, or the company's. */
+  dispatch_phone?: string | null;
+  documents?: PortalDocument[];
+  document_checklist?: PortalChecklistItem[];
+}
+
+export type PortalLoadTab = "active" | "upcoming" | "completed";
+
+export async function apiPortalLoads(tab: PortalLoadTab): Promise<PortalLoad[]> {
+  const res = await apiProxy<{ outcome: string; data: PortalLoad[] }>(`driver-portal/loads?tab=${tab}`);
+  return res.data;
+}
+
+export async function apiPortalLoad(id: number | string): Promise<PortalLoad> {
+  const res = await apiProxy<{ outcome: string; data: PortalLoad }>(`driver-portal/loads/${id}`);
+  return res.data;
+}
+
+/** Accept an upcoming load. Answers with the updated load. */
+export async function apiPortalAccept(id: number): Promise<PortalLoad> {
+  const res = await apiProxy<{ outcome: string; data: PortalLoad }>(`driver-portal/loads/${id}/accept`, { method: "POST" });
+  return res.data;
+}
+
+/** Arrive at, or finish, the load's next stop. Answers with the updated load. */
+export async function apiPortalStop(id: number, stopId: number, step: "arrive" | "complete"): Promise<PortalLoad> {
+  const res = await apiProxy<{ outcome: string; data: PortalLoad }>(
+    `driver-portal/loads/${id}/stops/${stopId}/${step}`,
+    { method: "POST" },
+  );
+  return res.data;
+}
+
+/** File a document against one of the driver's loads. */
+export async function apiPortalUploadDocument(
+  id: number,
+  data: { file: File; type: string; notes?: string; stopId?: number | null },
+): Promise<void> {
+  const fd = new FormData();
+  fd.append("file", data.file);
+  fd.append("type", data.type);
+  if (data.notes) fd.append("notes", data.notes);
+  if (data.stopId) fd.append("stopId", String(data.stopId));
+  const res = await apiUploadForm<{ data?: { size_bytes?: number } }>(`driver-portal/loads/${id}/documents`, fd);
+  if (res.data?.size_bytes !== data.file.size) throw new ApiError(502, "The file did not arrive complete. Please send it again.", res);
+}
+
+// ─── Driver messages and reports (portal and office) ────────────────────────
+
+/** One message between a driver and the office. */
+export interface DriverMessageItem {
+  id: number;
+  load_id: number | null;
+  driver_id: number;
+  from_driver: boolean;
+  author_name: string;
+  body: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface DriverLoadRef {
+  id: number;
+  reference_number?: string | null;
+  origin?: string | null;
+  destination?: string | null;
+}
+
+/** A conversation: a driver and a load, or the general thread when load is null. */
+export interface DriverThreadItem {
+  driver: { id: number; name: string };
+  load: DriverLoadRef | null;
+  last_message: DriverMessageItem | null;
+  unread: number;
+}
+
+export type DriverReportType = "inspection" | "maintenance" | "incident";
+export type DriverReportState = "open" | "acknowledged" | "resolved";
+
+export interface DriverReportItem {
+  id: number;
+  type: DriverReportType;
+  state: DriverReportState;
+  category: string | null;
+  location: string | null;
+  odometer: number | null;
+  vehicle_condition: string | null;
+  checklist: Record<string, "pass" | "fail"> | null;
+  notes: string | null;
+  response: string | null;
+  responded_by: string | null;
+  responded_at: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  driver: { id: number; name: string };
+  load: DriverLoadRef | null;
+  truck: { id: number; truck_number: string | null } | null;
+  trailer: { id: number; trailer_number: string | null } | null;
+  file_hash: string | null;
+  extension: string | null;
+  original_name: string | null;
+}
+
+type Wrapped<T> = { outcome: string; data: T };
+
+/** Driver portal: my conversations and the total unread. */
+export async function apiPortalThreads(): Promise<{ threads: DriverThreadItem[]; unread: number }> {
+  return (await apiProxy<Wrapped<{ threads: DriverThreadItem[]; unread: number }>>("driver-portal/messages")).data;
+}
+
+/** Driver portal: one conversation (load id, or null for general). Marks dispatch's messages read. */
+export async function apiPortalThread(loadId: number | null): Promise<{ load: PortalLoad | null; messages: DriverMessageItem[] }> {
+  const q = loadId ? `?load=${loadId}` : "";
+  return (await apiProxy<Wrapped<{ load: PortalLoad | null; messages: DriverMessageItem[] }>>(`driver-portal/messages/thread${q}`)).data;
+}
+
+export async function apiPortalSendMessage(body: string, loadId: number | null): Promise<DriverMessageItem> {
+  return (await apiProxy<Wrapped<DriverMessageItem>>("driver-portal/messages", {
+    method: "POST",
+    body: JSON.stringify({ body, loadId }),
+  })).data;
+}
+
+/** Unseen messages from dispatch, and unseen replies to pay questions. */
+export async function apiPortalUnread(): Promise<{ messages: number; pay: number }> {
+  return (await apiProxy<Wrapped<{ messages: number; pay: number }>>("driver-portal/unread")).data;
+}
+
+export async function apiPortalReports(): Promise<DriverReportItem[]> {
+  return (await apiProxy<Wrapped<DriverReportItem[]>>("driver-portal/reports")).data;
+}
+
+export interface PortalReportInput {
+  type: DriverReportType;
+  loadId?: number | null;
+  equipment?: "truck" | "trailer";
+  category?: string;
+  location?: string;
+  odometer?: string;
+  vehicleCondition?: string;
+  checklist?: Record<string, "pass" | "fail">;
+  notes?: string;
+  file?: File | null;
+}
+
+export async function apiPortalFileReport(data: PortalReportInput): Promise<DriverReportItem> {
+  const fd = new FormData();
+  fd.append("type", data.type);
+  if (data.loadId) fd.append("loadId", String(data.loadId));
+  if (data.equipment) fd.append("equipment", data.equipment);
+  if (data.category) fd.append("category", data.category);
+  if (data.location) fd.append("location", data.location);
+  if (data.odometer) fd.append("odometer", data.odometer);
+  if (data.vehicleCondition) fd.append("vehicleCondition", data.vehicleCondition);
+  if (data.checklist) fd.append("checklist", JSON.stringify(data.checklist));
+  if (data.notes) fd.append("notes", data.notes);
+  if (data.file) fd.append("file", data.file);
+  return (await apiUploadForm<Wrapped<DriverReportItem>>("driver-portal/reports", fd)).data;
+}
+
+// ─── Weekly driver pay (portal and office) ──────────────────────────────────
+
+export interface DriverPayAdjustment {
+  type: "bonus" | "reimbursement" | "deduction";
+  label?: string | null;
+  /** Always positive; a deduction is taken off. */
+  amount: string;
+}
+
+/** One driver's week, Monday to Sunday. Worked out live until it is approved. The API leaves empty fields out. */
+export interface PaySheet {
+  id?: number | null;
+  driver: { id: number; name: string };
+  week_start: string;
+  week_end: string;
+  week_over: boolean;
+  state: "draft" | "approved" | "paid";
+  pay_type?: string | null;
+  pay_rate?: string | null;
+  loads: {
+    load_id: number;
+    reference_number?: string | null;
+    origin?: string | null;
+    destination?: string | null;
+    delivered_on: string;
+    /** Absent when it cannot be worked out; `problem` says why. */
+    amount?: string | null;
+    problem?: string | null;
+  }[];
+  adjustments: DriverPayAdjustment[];
+  gross: string;
+  net: string;
+  problems: number;
+  paid_on?: string | null;
+}
+
+export interface DriverPayWeek {
+  week_start: string;
+  current_week: string;
+  today: string;
+  sheets: PaySheet[];
+  /** Newest first. The counts are drivers: in each state, and with a load that has no amount. */
+  recent: { week_start: string; net: string; draft: number; approved: number; paid: number; problems: number }[];
+}
+
+export interface PortalPay {
+  /** Newest first; the first is this week. */
+  weeks: PaySheet[];
+  /** Paid weeks by year of the payment date, newest first; this year is always there. */
+  years: PaidYear[];
+}
+
+export interface PaidYear {
+  year: number;
+  /** Load pay plus bonuses. */
+  gross: string;
+  reimbursements: string;
+  deductions: string;
+  net: string;
+  loads: number;
+  payments: { week_start: string; paid_on: string; net: string }[];
+}
+
+export async function apiPortalPay(): Promise<PortalPay> {
+  return (await apiProxy<Wrapped<PortalPay>>("driver-portal/pay")).data;
+}
+
+/** A driver's question about one week's pay; the first message is the question. */
+export interface PayQuestion {
+  id: number;
+  driver: { id: number; name: string };
+  week_start: string;
+  topic: string;
+  resolved: boolean;
+  created_at: string;
+  messages: { id: number; from_driver: boolean; author_name: string; body: string; created_at: string }[];
+}
+
+/** Driver portal: my pay questions. Marks the replies read. */
+export async function apiPortalPayQuestions(): Promise<PayQuestion[]> {
+  return (await apiProxy<Wrapped<PayQuestion[]>>("driver-portal/pay/questions")).data;
+}
+
+export async function apiPortalAskPay(week: string, topic: string, body: string): Promise<void> {
+  await apiProxy<unknown>("driver-portal/pay/questions", { method: "POST", body: JSON.stringify({ week, topic, body }) });
+}
+
+export async function apiPortalReplyPayQuestion(id: number, body: string): Promise<PayQuestion> {
+  return (await apiProxy<Wrapped<PayQuestion>>(`driver-portal/pay/questions/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) })).data;
+}
+
+/** Office: every driver's pay questions. */
+export async function apiDriverPayQuestions(): Promise<PayQuestion[]> {
+  return (await apiProxy<Wrapped<PayQuestion[]>>("driver-pay/questions")).data;
+}
+
+export async function apiDriverPayOpenQuestions(): Promise<number> {
+  return (await apiProxy<Wrapped<{ open: number }>>("driver-pay/questions/open")).data.open;
+}
+
+export async function apiDriverPayAnswer(id: number, input: { body?: string; resolved?: boolean }): Promise<PayQuestion> {
+  return (await apiProxy<Wrapped<PayQuestion>>(`driver-pay/questions/${id}`, { method: "PATCH", body: JSON.stringify(input) })).data;
+}
+
+export async function apiDriverPayWeek(week?: string): Promise<DriverPayWeek> {
+  return (await apiProxy<Wrapped<DriverPayWeek>>(`driver-pay${week ? `?week=${week}` : ""}`)).data;
+}
+
+export async function apiDriverPayAdjustments(driverId: number, week: string, adjustments: DriverPayAdjustment[]): Promise<void> {
+  await apiProxy<unknown>(`driver-pay/${driverId}/adjustments`, { method: "POST", body: JSON.stringify({ week, adjustments }) });
+}
+
+/** Approves the total on screen; the API refuses if it has changed since. */
+export async function apiDriverPayApprove(s: PaySheet): Promise<void> {
+  await apiProxy<unknown>(`driver-pay/${s.driver.id}/approve`, { method: "POST", body: JSON.stringify({ week: s.week_start, net: s.net }) });
+}
+
+export async function apiDriverPayReopen(id: number): Promise<void> {
+  await apiProxy<unknown>(`driver-pay/settlement/${id}/reopen`, { method: "POST" });
+}
+
+export async function apiDriverPayPaid(id: number, paidOn: string, paymentMethod: string): Promise<void> {
+  await apiProxy<unknown>(`driver-pay/settlement/${id}/paid`, { method: "POST", body: JSON.stringify({ paidOn, paymentMethod }) });
+}
+
+/** Office: unread driver messages and open reports, for the sidebar badge. */
+export async function apiDriverInboxSummary(): Promise<{ messages: number; reports: number }> {
+  return (await apiProxy<Wrapped<{ messages: number; reports: number }>>("driver-inbox/summary")).data;
+}
+
+export async function apiDriverInboxThreads(): Promise<DriverThreadItem[]> {
+  return (await apiProxy<Wrapped<DriverThreadItem[]>>("driver-inbox/threads")).data;
+}
+
+/** Office: one conversation with a driver. Marks the driver's messages read. */
+export async function apiDriverInboxThread(driverId: number, loadId: number | null): Promise<{
+  driver: { id: number; name: string };
+  load: { id: number; reference_number?: string | null } | null;
+  messages: DriverMessageItem[];
+}> {
+  const q = loadId ? `?load=${loadId}` : "";
+  return (await apiProxy<Wrapped<{
+    driver: { id: number; name: string };
+    load: { id: number; reference_number?: string | null } | null;
+    messages: DriverMessageItem[];
+  }>>(`driver-inbox/threads/${driverId}${q}`)).data;
+}
+
+export async function apiDriverInboxSend(driverId: number, body: string, loadId: number | null): Promise<DriverMessageItem> {
+  return (await apiProxy<Wrapped<DriverMessageItem>>(`driver-inbox/threads/${driverId}`, {
+    method: "POST",
+    body: JSON.stringify({ body, loadId }),
+  })).data;
+}
+
+export async function apiDriverInboxReports(filters: {
+  type?: DriverReportType[];
+  state?: DriverReportState[];
+  load?: number;
+  driver?: number;
+  truck?: number;
+} = {}): Promise<DriverReportItem[]> {
+  const q = new URLSearchParams();
+  if (filters.type?.length) q.set("type", filters.type.join(","));
+  if (filters.state?.length) q.set("state", filters.state.join(","));
+  if (filters.load) q.set("load", String(filters.load));
+  if (filters.driver) q.set("driver", String(filters.driver));
+  if (filters.truck) q.set("truck", String(filters.truck));
+  const qs = q.toString();
+  return (await apiProxy<Wrapped<DriverReportItem[]>>(`driver-inbox/reports${qs ? `?${qs}` : ""}`)).data;
+}
+
+export async function apiDriverInboxRespond(
+  id: number,
+  data: { response?: string; state?: DriverReportState },
+): Promise<DriverReportItem> {
+  return (await apiProxy<Wrapped<DriverReportItem>>(`driver-inbox/reports/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  })).data;
 }
 
 // ─── Workers (company members) ───────────────────────────────────────────────
@@ -1048,7 +1553,7 @@ export async function apiUpdateLoadStop(
  * the API models them with one entity design per module, so one set of
  * helpers serves all three rather than three copies that drift.
  */
-export type AttachmentScope = "load" | "expense" | "maintenance";
+export type AttachmentScope = "load" | "expense" | "maintenance" | "report";
 
 /**
  * Where each scope's files are stored under `imagesHost`.
@@ -1062,10 +1567,13 @@ const ATTACHMENT_FOLDERS: Record<AttachmentScope, string> = {
   load:        "loads",
   expense:     "receipts",
   maintenance: "maintenance",
+  report:      "driver_reports",
 };
 
 /** What kind of paperwork a load document is. The set comes from RefData. */
-export type LoadDocumentType = "rate_confirmation" | "bol" | "pod" | "other";
+export type LoadDocumentType =
+  | "rate_confirmation" | "bol" | "pod" | "lumper" | "scale_ticket"
+  | "fuel_receipt" | "detention" | "seal_photo" | "parking" | "other";
 
 /**
  * One document filed against a record.

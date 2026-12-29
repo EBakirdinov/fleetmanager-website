@@ -2,7 +2,7 @@ import type { ElementType } from "react";
 import { MODULES } from "./permissions";
 import {
   Home, Truck, Container, Users, Package, Fuel, BarChart3, FileText, Receipt, Wrench,
-  Building2, User2, Plug, UserCog, UserCheck, Settings, Lock, CreditCard, Handshake,
+  Building2, User2, Plug, UserCog, UserCheck, Settings, Lock, CreditCard, Handshake, Inbox, Wallet,
 } from "lucide-react";
 
 export interface NavEntry {
@@ -38,6 +38,7 @@ export const navSections: NavSection[] = [
       { path: "/trucks",    label: "Trucks",    title: "Trucks",     sub: "Manage your trucks and keep all information up to date",   icon: Truck, module: MODULES.trucks   },
       { path: "/trailers",  label: "Trailers",  title: "Trailers",   sub: "Manage your trailers and keep all information up to date", icon: Container, module: MODULES.trailers },
       { path: "/loads",     label: "Loads",     title: "Loads",      sub: "Track loads and assign them to drivers",                  icon: Package, module: MODULES.loads },
+      { path: "/driver-inbox", label: "Driver Inbox", title: "Driver Inbox", sub: "Messages and reports from the Driver Portal",       icon: Inbox, module: MODULES.drivers },
     ],
   },
   {
@@ -45,6 +46,7 @@ export const navSections: NavSection[] = [
     items: [
       { path: "/brokers",     label: "Brokers",     title: "Brokers & Customers", sub: "Who you haul for — contacts, terms, credit and performance", icon: Handshake, module: MODULES.brokers },
       { path: "/expenses",    label: "Expenses",    title: "Expenses",    sub: "Track and manage all expenses for your fleet",             icon: Receipt, module: MODULES.expenses },
+      { path: "/driver-pay",  label: "Driver Pay",  title: "Driver Pay",  sub: "Weekly pay from delivered loads, and drivers' questions",       icon: Wallet, module: MODULES.settlements },
       { path: "/maintenance", label: "Maintenance", title: "Maintenance", sub: "Service schedules, repair orders and vendor spend",        icon: Wrench, module: MODULES.maintenance },
       // Still stubs. Fuel is a category filter on Expenses for now; a
       // dedicated page earns its place once there is $/gal trend, MPG and

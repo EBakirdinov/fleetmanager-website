@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useSearchParams } from "react-router";
 import { Users, ShieldCheck, UserX, KeyRound, Pencil, Plus, Ban, Check, SlidersHorizontal } from "lucide-react";
 import {
   KpiCard, StatusPill, Btn, SlideDrawer, DrawerSection, DrawerFieldRow,
@@ -15,6 +16,7 @@ import { validateRequired, validateEmail, validatePhone, combineValidators } fro
 import { maskPhone } from "../lib/masks";
 import { can } from "../lib/permissions";
 import PermissionEditor from "../components/workers/PermissionEditor";
+import DriverAccess from "../components/workers/DriverAccess";
 
 // ─── Form state ──────────────────────────────────────────────────────────────
 
@@ -96,7 +98,35 @@ const STATUS_LABEL: Record<number, string> = { 1: "Active", 0: "Disabled" };
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
-export default function Workers() {
+type Tab = "team" | "drivers";
+
+/** Who can sign in: the office team, and drivers in the Driver Portal. */
+export default function UsersAndAccess() {
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = params.get("tab") === "drivers" ? "drivers" : "team";
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-1 border-b border-border">
+        {([["team", "Office Team"], ["drivers", "Drivers"]] as [Tab, string][]).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setParams({ tab: key }, { replace: true })}
+            className={`px-3 py-2 text-xs font-mono transition-colors border-b-2 -mb-px ${
+              tab === key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "drivers" ? <DriverAccess /> : <Workers />}
+    </div>
+  );
+}
+
+function Workers() {
   const { user: currentUser } = useAuth();
   const selfId = currentUser?.id != null ? Number(currentUser.id) : null;
   const { data: refData } = useRefData();

@@ -101,6 +101,27 @@
   --sidebar-ring: #f59e0b;
 }
 
+/*
+ * The Driver Portal is read at arm's length in a cab, so it runs a larger
+ * scale and stronger contrast than the office app. Overriding the tokens on
+ * its root resizes every utility inside it and nothing outside. Fields use
+ * text-sm, and iOS zooms the page into any field under 16px.
+ */
+.driver-portal {
+  --spacing: 4px;
+  --text-xs: 14px;
+  --text-sm: 16px;
+  --text-base: 17px;
+  --text-lg: 19px;
+  --text-xl: 22px;
+  --primary: #b45309;
+  --muted-foreground: #4f6073;
+}
+.dark .driver-portal {
+  --primary: #f59e0b;
+  --muted-foreground: #93a3b8;
+}
+
 @theme inline {
   --font-family-sans: var(--font-sans);
   --font-family-mono: var(--font-mono);

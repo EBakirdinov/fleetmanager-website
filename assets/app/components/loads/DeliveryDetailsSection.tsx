@@ -59,7 +59,7 @@ export const emptyDeliveryForm = (): DeliveryFormState => ({
   windowStart: "", windowEnd: "",
   contactPerson: "",
   phone: "", instructions: "",
-  references: [""], podRequired: false,
+  references: [""], podRequired: true,
   storeDc: "", schedulingType: "",
 });
 

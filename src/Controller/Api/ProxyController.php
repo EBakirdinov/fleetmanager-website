@@ -2,23 +2,23 @@
 
 namespace App\Controller\Api;
 
+use App\Service\AccountService;
 use GuzzleHttp\Client;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpFoundation\Session\SessionInterface;
 use Symfony\Component\Routing\Annotation\Route;
 
 class ProxyController extends AbstractController
 {
-    private $session;
+    private $accountService;
     private $apiUrl;
 
-    public function __construct(SessionInterface $session, string $apiUrl)
+    public function __construct(AccountService $accountService, string $apiUrl)
     {
-        $this->session = $session;
+        $this->accountService = $accountService;
         $this->apiUrl = rtrim($apiUrl, '/');
     }
 
@@ -32,7 +32,8 @@ class ProxyController extends AbstractController
      */
     public function proxy(Request $request, string $path): Response
     {
-        $token = $this->session->get('stoken');
+        // Not the session directly: a driver's outlives it, in a cookie.
+        $token = $this->accountService->getToken();
         if (!$token) {
             return new JsonResponse(['error' => 'Not authenticated.'], 401);
         }
@@ -63,6 +64,11 @@ class ProxyController extends AbstractController
         // by dropping our client-supplied Content-Type.
         $isMultipart = strpos((string) $request->headers->get('Content-Type', ''), 'multipart/form-data') !== false;
         if ($isMultipart) {
+            $problem = $this->uploadProblem($request);
+            if ($problem !== null) {
+                return $problem;
+            }
+
             $multipart = [];
             foreach ($request->request->all() as $name => $value) {
                 $multipart[] = ['name' => (string) $name, 'contents' => (string) $value];
@@ -105,5 +111,35 @@ class ProxyController extends AbstractController
         }
 
         return $response;
+    }
+
+    /**
+     * An upload PHP itself turned away. It arrives with no bytes (or, over
+     * post_max_size, with no fields at all), and forwarding that would file
+     * an empty document and call it a success.
+     */
+    private function uploadProblem(Request $request): ?JsonResponse
+    {
+        $tooLarge = 'This file is too large to upload. Take a new photo or choose a smaller file.';
+
+        if ((int) $request->headers->get('Content-Length') > 0
+            && $request->request->count() === 0
+            && $request->files->count() === 0) {
+            return new JsonResponse(['error' => $tooLarge], 413);
+        }
+
+        foreach ($request->files->all() as $file) {
+            if (!$file instanceof UploadedFile) {
+                continue;
+            }
+            if (in_array($file->getError(), [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+                return new JsonResponse(['error' => $tooLarge], 413);
+            }
+            if (!$file->isValid() || $file->getSize() === 0) {
+                return new JsonResponse(['error' => 'The file did not arrive. Please send it again.'], 400);
+            }
+        }
+
+        return null;
     }
 }

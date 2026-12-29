@@ -16,6 +16,48 @@ class AccountService extends ApiClient
         parent::__construct($container, $requestStack, $session);
     }
 
+    /** How long a driver stays signed in on their phone. */
+    const REMEMBER_SECONDS = 2592000; // 30 days
+
+    const REMEMBER_COOKIE = 'scheduler_rememberme';
+
+    /** @var int|null HTTP status of the last self/info call; 0 when the API was unreachable */
+    private $lastUserStatus;
+
+    public function getLastUserStatus(): ?int
+    {
+        return $this->lastUserStatus;
+    }
+
+    public function isDriver(): bool
+    {
+        $user = $this->getCurrentUser();
+
+        return $user && in_array('ROLE_DRIVER', $user['roles'] ?? [], true);
+    }
+
+    /**
+     * The cookie getToken() falls back to once the PHP session is gone.
+     * Drivers only: they open the portal on their own phone all day, and a
+     * session that ends with the browser would sign them out each time. The
+     * API still checks the account on every request, so switching a login off
+     * in the office ends it at once.
+     */
+    public function rememberCookie(bool $secure): Cookie
+    {
+        return new Cookie(
+            self::REMEMBER_COOKIE,
+            $this->encryptLoginToken($this->getToken()),
+            time() + self::REMEMBER_SECONDS,
+            '/',
+            null,
+            $secure,
+            true,
+            false,
+            Cookie::SAMESITE_LAX
+        );
+    }
+
     public function isAuthenticated()
     {
         return (bool) $this->getCurrentUser();
@@ -102,6 +144,12 @@ class AccountService extends ApiClient
         return $this->requestWithStatus('public/forgot-password', 'POST', $data);
     }
 
+    /** Whose Driver Portal invite this is or, with a password, accept it. */
+    public function driverInvite(array $data): array
+    {
+        return $this->requestWithStatus('public/driver-invite', 'POST', $data);
+    }
+
     public function register($data) {
         $result = $this->requestWithStatus('register', 'POST', $data);
         if ($result['status'] >= 200 && $result['status'] < 300 && !empty($result['body']['token'])) {
@@ -170,6 +218,7 @@ class AccountService extends ApiClient
 
         $headers = $this->getAuthorizationHeaders();
         $result = $this->requestWithStatus('self/info', 'GET', null, $headers);
+        $this->lastUserStatus = (int) $result['status'];
 
         if ($result['status'] < 200 || $result['status'] >= 300 || !is_array($result['body'])) {
             return null;

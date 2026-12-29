@@ -49,6 +49,22 @@
         schedule, so a state is never stale — and there is no flag anyone can forget to clear.
     </p>
 
+    <h2>Email alerts</h2>
+    <p>
+        Once a day, anything that has newly become due soon or overdue is emailed out. Dispatchers,
+        managers and administrators hear about every truck and trailer in the company. Drivers hear
+        only about the truck assigned to them and the trailer assigned to that truck.
+    </p>
+    <p>
+        Alerts cover the schedules above, plus the federal and state inspection dates on trucks and
+        trailers, which count as due soon in their last month. Each person gets one email when an
+        item comes due soon and one more if it goes overdue, not a reminder every day.
+    </p>
+    <p>
+        Alerts are sent from your own SendGrid account, so nothing goes out until SendGrid is
+        connected under <a href="{{ path('help_article', { slug: 'integrations' }) }}">Integrations</a>.
+    </p>
+
     <div class="warn">
         <p>Mileage-based intervals are only as good as the odometer. With an
         <a href="{{ path('help_article', { slug: 'integrations' }) }}">ELD connected</a> that number

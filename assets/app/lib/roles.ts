@@ -21,8 +21,8 @@ export const ROLE_MAP: Record<string, RoleDef> = {
   ROLE_OWNER:      { label: "Administrator",      color: "#f59e0b" },
   ROLE_MANAGER:    { label: "Operations Manager", color: "#0ea5e9" },
   ROLE_DISPATCHER: { label: "Dispatcher",         color: "#14b8a6" },
-  // Portal/mobile only — never assigned from here until the driver portal
-  // exists, but rendered so an existing row reads correctly.
+  // Driver Portal only. Never assigned as a role: a driver's login comes from
+  // an invite on the Drivers tab of Users & Access.
   ROLE_DRIVER:     { label: "Driver",             color: "#a855f7" },
   // Legacy — carried over from the original product. Still rendered so existing
   // rows read correctly, but no longer offered when assigning a role.

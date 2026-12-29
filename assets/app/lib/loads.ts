@@ -25,6 +25,24 @@ export const LOAD_STATUS_COLOR: Record<string, string> = {
   cancelled: "#ef4444",
 };
 
+/**
+ * What drivers and dispatchers call each `LoadDocument::TYPES` entry, which
+ * `/api/data` serves as `loadDocumentTypes`. Shared by the load page and the
+ * Driver Portal.
+ */
+export const LOAD_DOCUMENT_LABEL: Record<string, string> = {
+  rate_confirmation: "Rate Confirmation",
+  bol:               "Bill of Lading",
+  pod:               "Proof of Delivery",
+  lumper:            "Lumper Receipt",
+  scale_ticket:      "Scale Ticket",
+  fuel_receipt:      "Fuel Receipt",
+  detention:         "Detention Paperwork",
+  seal_photo:        "Seal Intact Photo",
+  parking:           "Parking Receipt",
+  other:             "Other",
+};
+
 export function driverLabel(d: DriverItem | LoadItem["driver"]): string {
   if (!d) return "—";
   const name = [d.first_name, d.last_name].filter(Boolean).join(" ");

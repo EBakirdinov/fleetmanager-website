@@ -5,6 +5,7 @@ import { can } from "../../lib/permissions";
 import { useRefData } from "../../lib/data";
 import DocumentTiles, { type StagedDocument } from "../DocumentTiles";
 import type { LoadDocumentItem } from "../../lib/api";
+import { LOAD_DOCUMENT_LABEL } from "../../lib/loads";
 
 /**
  * The load's paperwork, as a numbered section of the load form.
@@ -22,19 +23,14 @@ import type { LoadDocumentItem } from "../../lib/api";
 
 export type { StagedDocument };
 
-/** What dispatchers actually call them. */
-const TYPE_LABELS: Record<string, string> = {
-  rate_confirmation: "Rate Confirmation",
-  bol:               "Bill of Lading",
-  pod:               "Proof of Delivery",
-  other:             "Other",
-};
+const TYPE_LABELS = LOAD_DOCUMENT_LABEL;
 
 const TYPE_HINTS: Record<string, string> = {
   rate_confirmation: "RC — what the load was booked against",
   bol:               "BOL — signed at pickup",
   pod:               "POD — signed at delivery",
-  other:             "Lumper receipts, scale tickets, anything else",
+  seal_photo:        "Photo of the seal before it is cut",
+  other:             "Anything else",
 };
 
 const FALLBACK_TYPES = ["rate_confirmation", "bol", "pod", "other"];

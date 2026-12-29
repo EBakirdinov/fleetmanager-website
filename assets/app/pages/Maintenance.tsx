@@ -21,13 +21,14 @@ import { useAuth } from "../lib/auth";
 import { can } from "../lib/permissions";
 import { useRefData } from "../lib/data";
 import DocumentTiles, { AttachmentsCell, type StagedDocument } from "../components/DocumentTiles";
+import DriverReportsPanel from "../components/driverInbox/DriverReportsPanel";
 import { formatDate } from "../lib/validators";
 import {
   serviceLabel, dueLabel, dueColor, maintenanceStateLabel,
   maintenanceStateColor, kindLabel, money, num, unitLabels,
 } from "../lib/expenses";
 
-type Tab = "due" | "records" | "schedules" | "vendors";
+type Tab = "due" | "records" | "schedules" | "vendors" | "driver_reports";
 
 /** A repair being typed into the Add Service modal, before it is a row. */
 type ServiceLineDraft = { serviceType: string; description: string; cost: string };
@@ -234,6 +235,7 @@ export default function Maintenance() {
           ["records",   "Service history"],
           ["schedules", "Service intervals"],
           ["vendors",   "Vendors"],
+          ["driver_reports", "Driver reports"],
         ] as [Tab, string][]).map(([key, label]) => (
           <button
             key={key}
@@ -248,6 +250,14 @@ export default function Maintenance() {
           </button>
         ))}
       </div>
+
+      {tab === "driver_reports" && (
+        <DriverReportsPanel
+          table
+          types={["maintenance", "incident", "inspection"]}
+          emptyText="No maintenance requests, breakdowns or failed inspections from drivers."
+        />
+      )}
 
       {tab === "records" && (
         <div className="bg-card border border-border rounded-md px-4 py-3 flex flex-wrap items-end gap-3">
@@ -285,48 +295,50 @@ export default function Maintenance() {
         </div>
       )}
 
-      <div className="bg-card border border-border rounded-md overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-foreground">
-              {tab === "due" ? "Upcoming & overdue"
-                : tab === "records" ? "Service history"
-                : tab === "schedules" ? "Service intervals" : "Vendors"}
-            </span>
-            <span className="text-xs font-mono text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-              {tab === "due" ? trucks.length
-                : tab === "records" ? records.length
-                : tab === "schedules" ? schedules.length : vendors.length}
-            </span>
+      {tab !== "driver_reports" && (
+        <div className="bg-card border border-border rounded-md overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium text-foreground">
+                {tab === "due" ? "Upcoming & overdue"
+                  : tab === "records" ? "Service history"
+                  : tab === "schedules" ? "Service intervals" : "Vendors"}
+              </span>
+              <span className="text-xs font-mono text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+                {tab === "due" ? trucks.length
+                  : tab === "records" ? records.length
+                  : tab === "schedules" ? schedules.length : vendors.length}
+              </span>
+            </div>
+            {tab === "schedules" ? (
+              <Btn variant="primary" onClick={() => setAddingSchedule(true)}>
+                <Plus size={11} className="inline mr-1" />Add Interval
+              </Btn>
+            ) : (
+              <Btn variant="primary" onClick={() => setAdding(true)}>
+                <Plus size={11} className="inline mr-1" />Add Service
+              </Btn>
+            )}
           </div>
-          {tab === "schedules" ? (
-            <Btn variant="primary" onClick={() => setAddingSchedule(true)}>
-              <Plus size={11} className="inline mr-1" />Add Interval
-            </Btn>
+
+          {loading ? (
+            <div className="flex items-center justify-center py-16 text-xs font-mono text-muted-foreground">Loading…</div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center py-16 gap-3">
+              <p className="text-xs font-mono text-red-400">{error}</p>
+              <Btn variant="outline" onClick={loadData}>Retry</Btn>
+            </div>
+          ) : tab === "due" ? (
+            <TrucksTable trucks={trucks} due={due} rollup={truckRows} onOpen={setOpenTruck} />
+          ) : tab === "records" ? (
+            <RecordsTable rows={records} onOpen={setViewing} onEdit={setEditing} onDelete={handleDelete} canEdit={canEdit} />
+          ) : tab === "schedules" ? (
+            <SchedulesTable rows={schedules} onDelete={handleDeleteSchedule} />
           ) : (
-            <Btn variant="primary" onClick={() => setAdding(true)}>
-              <Plus size={11} className="inline mr-1" />Add Service
-            </Btn>
+            <VendorsTable rows={vendors} />
           )}
         </div>
-
-        {loading ? (
-          <div className="flex items-center justify-center py-16 text-xs font-mono text-muted-foreground">Loading…</div>
-        ) : error ? (
-          <div className="flex flex-col items-center justify-center py-16 gap-3">
-            <p className="text-xs font-mono text-red-400">{error}</p>
-            <Btn variant="outline" onClick={loadData}>Retry</Btn>
-          </div>
-        ) : tab === "due" ? (
-          <TrucksTable trucks={trucks} due={due} rollup={truckRows} onOpen={setOpenTruck} />
-        ) : tab === "records" ? (
-          <RecordsTable rows={records} onOpen={setViewing} onEdit={setEditing} onDelete={handleDelete} canEdit={canEdit} />
-        ) : tab === "schedules" ? (
-          <SchedulesTable rows={schedules} onDelete={handleDeleteSchedule} />
-        ) : (
-          <VendorsTable rows={vendors} />
-        )}
-      </div>
+      )}
 
       {openTruck && (
         <TruckDrawer

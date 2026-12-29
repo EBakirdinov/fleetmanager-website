@@ -5,7 +5,9 @@ import { navSections } from "../lib/nav";
 import { useAuth } from "../lib/auth";
 import { roleLabel } from "../lib/roles";
 import { displayName, initialsOf } from "../lib/user";
-import { isHidden } from "../lib/permissions";
+import { isHidden, MODULES } from "../lib/permissions";
+import { useDriverInboxSummary } from "../components/driverInbox/useDriverInboxSummary";
+import { useOpenPayQuestions } from "../components/driverInbox/useOpenPayQuestions";
 
 function getStoredOpen(): boolean {
   try { return localStorage.getItem("sidebar_open") !== "false"; } catch { return true; }
@@ -15,6 +17,10 @@ export default function Sidebar() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(getStoredOpen);
+  const inbox = useDriverInboxSummary(!isHidden(user, MODULES.drivers));
+  const payQuestions = useOpenPayQuestions(!isHidden(user, MODULES.settlements));
+  // Live counts for entries whose badge is not static.
+  const liveBadge: Record<string, number> = { "/driver-inbox": inbox.messages + inbox.reports, "/driver-pay": payQuestions };
 
   function toggle() {
     const next = !open;
@@ -59,13 +65,16 @@ export default function Sidebar() {
             <div className="space-y-0.5">
               {section.items.filter(item =>
                 !item.module || !isHidden(user, item.module)
-              ).map(({ icon: Icon, label, path, badge }) => (
+              ).map(({ icon: Icon, label, path, badge: staticBadge }) => {
+                const badge = liveBadge[path] ?? staticBadge;
+                return (
+
                 <NavLink
                   key={path}
                   to={path}
                   title={!open ? label : undefined}
                   className={({ isActive }) =>
-                    `w-full flex items-center rounded-md transition-colors text-left
+                    `relative w-full flex items-center rounded-md transition-colors text-left
                     ${open ? "gap-2.5 px-3 py-2" : "justify-center py-2.5"}
                     ${isActive
                       ? "bg-primary/15 text-primary"
@@ -75,13 +84,15 @@ export default function Sidebar() {
                 >
                   <Icon size={15} className="flex-shrink-0" />
                   {open && <span className="font-medium text-sm truncate">{label}</span>}
-                  {open && badge && (
-                    <span className="ml-auto text-[10px] font-mono bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center flex-shrink-0">
-                      {badge}
+                  {open && !!badge && (
+                    <span className="ml-auto text-[10px] font-mono bg-red-500 text-white rounded-full min-w-4 h-4 px-1 flex items-center justify-center flex-shrink-0">
+                      {badge > 99 ? "99+" : badge}
                     </span>
                   )}
+                  {!open && !!badge && <span className="absolute top-1 right-2 w-1.5 h-1.5 rounded-full bg-red-500" />}
                 </NavLink>
-              ))}
+                );
+              })}
             </div>
           </div>
         ))}

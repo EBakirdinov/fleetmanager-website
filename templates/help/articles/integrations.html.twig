@@ -87,7 +87,8 @@
         SendGrid needs an API key plus the from-address and from-name; Twilio needs the account
         SID, auth token and your from-number. Between them they are how a load reaches a driver —
         see <a href="{{ path('help_article', { slug: 'sending-loads' }) }}">Sending loads to drivers</a>.
-        Either works alone.
+        Either works alone. Invitations and Driver Portal notifications go out through the same
+        SendGrid account, so without it they are not sent.
     </p>
 
     <h2>Weather</h2>

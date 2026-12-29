@@ -1,15 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
-import { apiLogin, apiLogout, apiMe, apiRegister, type User } from "./api";
+import { apiLogin, apiLogout, apiMe, apiRegister, SESSION_REFUSED, type User } from "./api";
 import { atLeast, can, hasPermissions, isHidden, type Level } from "./permissions";
 
-type Status = "loading" | "authenticated" | "unauthenticated";
+/** "offline": the session could not be checked, which is not the same as signed out. */
+type Status = "loading" | "authenticated" | "unauthenticated" | "offline";
 
 interface AuthContextValue {
   user: User | null;
   status: Status;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<User>;
   register: (email: string, password: string, companyName: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -27,8 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(me);
       setStatus(me ? "authenticated" : "unauthenticated");
     } catch {
-      setUser(null);
-      setStatus("unauthenticated");
+      setStatus(cur => (cur === "authenticated" ? cur : "offline"));
     }
   }, []);
 
@@ -36,10 +36,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refresh();
   }, [refresh]);
 
+  // A driver whose login was switched off mid-shift goes to the login page
+  // instead of a portal where every screen fails.
+  const driver = isDriver(user);
+  useEffect(() => {
+    if (!driver) return;
+    window.addEventListener(SESSION_REFUSED, refresh);
+    return () => window.removeEventListener(SESSION_REFUSED, refresh);
+  }, [driver, refresh]);
+
+  useEffect(() => {
+    if (status !== "offline") return;
+    const t = window.setInterval(refresh, 10000);
+    window.addEventListener("online", refresh);
+    return () => { window.clearInterval(t); window.removeEventListener("online", refresh); };
+  }, [status, refresh]);
+
   const login = useCallback(async (email: string, password: string) => {
     const u = await apiLogin(email, password);
     setUser(u);
     setStatus("authenticated");
+    return u;
   }, []);
 
   const register = useCallback(async (email: string, password: string, companyName: string) => {
@@ -66,6 +83,19 @@ export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside <AuthProvider>");
   return ctx;
+}
+
+/**
+ * A Driver Portal login. Drivers only ever see /driver; everyone else only
+ * the office app. The API enforces the same split (security.yaml).
+ */
+export function isDriver(user: User | null): boolean {
+  return (user?.roles ?? []).includes("ROLE_DRIVER");
+}
+
+/** Where a signed-in user lands. */
+export function homePath(user: User | null): string {
+  return isDriver(user) ? "/driver" : "/dashboard";
 }
 
 /** True when the user holds any of `roles`. Super admins pass everything. */
@@ -154,8 +184,12 @@ export function RequirePermission({
   return <>{children}</>;
 }
 
-export function RequireAuth({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
+/**
+ * `portal` is the app the route belongs to. A signed-in user in the other
+ * one is sent to their own home instead.
+ */
+export function RequireAuth({ portal = "office", children }: { portal?: "office" | "driver"; children: ReactNode }) {
+  const { user, status, refresh } = useAuth();
   const location = useLocation();
 
   if (status === "loading") {
@@ -166,10 +200,24 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     );
   }
 
+  if (status === "offline") {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 h-full w-full p-6 text-center">
+        <p className="text-lg font-semibold">No connection</p>
+        <p className="text-base text-muted-foreground">You are still signed in. This page opens as soon as the connection is back.</p>
+        <button type="button" onClick={() => void refresh()} className="rounded-md bg-primary text-primary-foreground font-semibold px-6 py-3">
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   if (status === "unauthenticated") {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
+
+  if ((portal === "driver") !== isDriver(user)) return <Navigate to={homePath(user)} replace />;
 
   return <>{children}</>;
 }

@@ -4,6 +4,7 @@ import { RequireAuth, RequirePermission } from "./lib/auth";
 import { MODULES } from "./lib/permissions";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
+import DriverInvite from "./pages/DriverInvite";
 import Dashboard from "./pages/Dashboard";
 import Trucks from "./pages/Trucks";
 import Trailers from "./pages/Trailers";
@@ -25,10 +26,41 @@ import AccountSettings from "./pages/settings/AccountSettings";
 import SecuritySettings from "./pages/settings/SecuritySettings";
 import CompanySettings from "./pages/settings/CompanySettings";
 import BillingSettings from "./pages/settings/BillingSettings";
+import DriverPortal, { DriverHome, DriverMore, DriverLoads, DriverLoadDetail, DriverDocuments, DriverPortalPay } from "./pages/DriverPortal";
+import { DriverPayAsk, DriverPayQuestions } from "./pages/DriverPortalPayQuestions";
+import { DriverMessages, DriverThread, DriverReports, DriverReportNew } from "./pages/DriverPortalComms";
+import DriverInbox from "./pages/DriverInbox";
+import DriverPay from "./pages/DriverPay";
 
 const router = createBrowserRouter([
   { path: "/login",    Component: Login    },
   { path: "/register", Component: Register },
+  { path: "/driver-invite", Component: DriverInvite },
+  // Driver Portal: ROLE_DRIVER logins only. Everyone else is sent to the
+  // office app, and drivers are kept out of it (RequireAuth's `portal`).
+  {
+    path: "/driver",
+    element: (
+      <RequireAuth portal="driver">
+        <DriverPortal />
+      </RequireAuth>
+    ),
+    children: [
+      { index: true,         Component: DriverHome },
+      { path: "loads",     Component: DriverLoads },
+      { path: "loads/:id", Component: DriverLoadDetail },
+      { path: "documents", Component: DriverDocuments },
+      { path: "pay",       Component: DriverPortalPay },
+      { path: "pay/questions",     Component: DriverPayQuestions },
+      { path: "pay/questions/new", Component: DriverPayAsk },
+      { path: "messages",         Component: DriverMessages },
+      { path: "messages/:thread", Component: DriverThread },
+      { path: "reports",          Component: DriverReports },
+      { path: "reports/new",      Component: DriverReportNew },
+      { path: "more",      Component: DriverMore },
+      { path: "*",         element: <Navigate to="/driver" replace /> },
+    ],
+  },
   {
     path: "/",
     element: (
@@ -52,6 +84,8 @@ const router = createBrowserRouter([
       { path: "loads/:id", element: <RequirePermission module={MODULES.loads}><LoadEdit /></RequirePermission>      },
       { path: "brokers",     element: <RequirePermission module={MODULES.brokers}><Brokers /></RequirePermission>         },
       { path: "expenses",    element: <RequirePermission module={MODULES.expenses}><Expenses /></RequirePermission>       },
+      { path: "driver-pay",  element: <RequirePermission module={MODULES.settlements}><DriverPay /></RequirePermission>      },
+      { path: "driver-inbox", element: <RequirePermission module={MODULES.drivers}><DriverInbox /></RequirePermission> },
       { path: "maintenance", element: <RequirePermission module={MODULES.maintenance}><Maintenance /></RequirePermission> },
       { path: "retention",   element: <RequirePermission module={MODULES.employeeRetention}><EmployeeRetention /></RequirePermission> },
       { path: "fuel",      element: <RequirePermission module={MODULES.reports}><Fuel /></RequirePermission>        },
